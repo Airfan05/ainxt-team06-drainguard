@@ -121,6 +121,64 @@ npm run dev
 Dashboard:
 http://localhost:3000
 
+## Live Alerting
+
+A live feed writes a new sample every five seconds. The model judges each
+sample, and a policy layer decides whether the judgement is sustained enough to
+page someone.
+
+```bash
+# terminal 1
+DRAINGUARD_MODE=live \
+DRAINGUARD_INGEST_KEY=dev-key \
+DRAINGUARD_SMTP_HOST=smtp.gmail.com \
+DRAINGUARD_SMTP_PORT=587 \
+DRAINGUARD_SMTP_USER=you@gmail.com \
+DRAINGUARD_SMTP_PASSWORD=app-password \
+DRAINGUARD_ALERT_TO=ops@example.com \
+python -m uvicorn backend.main:app --port 8001
+
+# terminal 2
+DRAINGUARD_INGEST_KEY=dev-key python -m iot_simulator.live --interval 5
+```
+
+PUMP-01 begins wearing at a random point in the first minute, loses about
+1.2 percent of predicted flow per sample, and reaches a confirmed alert after
+roughly a minute of sustained deficit. PUMP-02 is a healthy control. PUMP-03 is
+on standby. `--seed 7 --onset 5` makes a run reproducible; `--ticks 40` stops
+it.
+
+The recipient and the email enable switch live in the dashboard under
+Settings. SMTP credentials stay in the server environment and are never stored
+in the dashboard database.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DRAINGUARD_MODE` | `demo` | `live` allows ingest and keeps replay; `gateway` allows ingest only |
+| `DRAINGUARD_INGEST_KEY` | none | Required header `X-Ingest-Key` on every posted sample |
+| `DRAINGUARD_DB` | `data/drainguard.db` | Alerts, policy state and settings |
+| `DRAINGUARD_CONFIRM_SAMPLES` | `3` | Consecutive qualifying samples before an alert |
+| `DRAINGUARD_CLEAR_SAMPLES` | `6` | Consecutive clean samples before the alert clears |
+| `DRAINGUARD_ALERT_COOLDOWN_S` | `300` | Suppresses a repeat email for the same asset and kind |
+| `DRAINGUARD_FAILURE_DEFICIT_PCT` | `60` | Deficit that separates degraded from failed |
+| `DRAINGUARD_SMTP_HOST` | none | Empty means the inbox still records, the mail is skipped |
+| `DRAINGUARD_SMTP_PORT` | `587` | `465` switches to implicit TLS |
+| `DRAINGUARD_SMTP_USER` / `DRAINGUARD_SMTP_PASSWORD` | none | Sender account |
+| `DRAINGUARD_SMTP_FROM` | sender user | Envelope sender |
+| `DRAINGUARD_SMTP_TLS` | auto | `ssl`, `starttls` or `none` |
+| `DRAINGUARD_ALERT_TO` | none | Fallback recipient when the dashboard has none |
+
+### What counts as a genuine alert
+
+A single low reading is not an alert. Every kind needs consecutive qualified
+samples: three for degradation, sensor faults and failures, six clean samples
+before it clears. The email is sent once per asset and kind inside the cooldown
+and is marked `suppressed` on the alert when the inbox still has to record a
+repeat. Three conditions never alert, because the model has no basis to judge
+them: an operating point outside the training domain, a pump on standby, and
+inflow that exceeds pump capacity. A stale feed raises one inbox alert and no
+email, because the dashboard going quiet is itself the signal.
+
 ## Demonstration Scenarios
 
 1. Healthy equipment operation
