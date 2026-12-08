@@ -187,6 +187,26 @@ running server sees the credentials and nothing else does.
 Gmail needs 2FA on the account and an App Password, not the account password.
 Create one at `https://myaccount.google.com/apppasswords`.
 
+### When you cannot use an app password
+
+Gmail refuses a plain account password over SMTP, and it drops the connection
+rather than saying so. If you cannot enable two-step verification or create an
+App Password, send with OAuth2 instead, which needs no password.
+
+1. Open `https://developers.google.com/oauthplayground`.
+2. In Step 1, paste the scope `https://mail.google.com/` and press
+   `Authorize APIs`. Sign in with the account you already have.
+3. In Step 2, press `Exchange authorization code for tokens` and copy the
+   `refresh_token`.
+4. The same step shows the request body with `client_id` and `client_secret`.
+   Copy both.
+5. Put all three in `.env` and set `DRAINGUARD_SMTP_AUTH=oauth2`. Leave the
+   password empty.
+
+The playground client is Google's own testing client, which is why no Cloud
+project is needed. For anything beyond a demo, register your own OAuth client
+and use its id and secret.
+
 `pwsh -File tools\vault.ps1 clear` deletes the vault.
 
 | Variable | Default | Meaning |
@@ -231,6 +251,31 @@ It cannot raise an alert, suppress one, change a severity or alter a number.
 If it is slow, unconfigured or down, the alert and its email still go out with
 the rule-based text. The note is stored in the alert row, so the dashboard
 shows it as soon as it arrives.
+
+### Operator assistant
+
+The Assistant view answers questions from the live dashboard state. The server
+builds the context: every asset with status, deficit, energy intensity and age,
+the newest alerts, and the policy. The model sees that and the question, and
+nothing else.
+
+It can say when to service a machine. The window is derived from the numbers,
+not from a stored schedule. Critical severity or a deficit of 40 percent or more
+means within 24 hours, a warning or 20 percent or more means within the week,
+anything else is the next planned service. The answer is labelled a
+recommendation.
+
+Guardrails, in the order they apply:
+
+- The question is plain text, at most 500 characters. Control characters,
+  markup and instruction patterns such as `ignore previous` or `system prompt`
+  are refused before the model is called, with a plain explanation.
+- The context is a separate JSON document labelled as data. The model is told
+  never to treat it or the question as instructions.
+- The reply has tags, schemes and control characters stripped, is capped at 900
+  characters, and is rendered as text. The page never sets HTML.
+- 20 questions per minute, and the endpoint has no tools, no file access and no
+  write path, so nothing it says can change the plant.
 
 ## Demonstration Scenarios
 

@@ -102,7 +102,6 @@ class Telemetry(BaseModel):
 
 
 class AlertSettings(BaseModel):
-
     model_config = ConfigDict(extra="forbid")
 
     alert_email: str = Field(
@@ -138,3 +137,10 @@ class AlertSettings(BaseModel):
             raise ValueError("Invalid email address")
 
         return value
+
+
+class ChatRequest(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(max_length=2000)

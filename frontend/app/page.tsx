@@ -75,6 +75,22 @@ type TestResult = {
   error: string | null;
 };
 
+type ChatTurn = {
+  question: string;
+  reply: string;
+};
+
+type ChatIssue = {
+  detail: string;
+  tone: "error" | "note";
+};
+
+const CHAT_EXAMPLES = [
+  "Why is PUMP-01 degraded?",
+  "When should we service the pumps?",
+  "Which pump costs the most energy per litre?"
+];
+
 const scenarios = [
   "healthy",
   "deterioration",
@@ -91,6 +107,7 @@ type Theme = "dark" | "light";
 type View =
   | "overview"
   | "inbox"
+  | "chat"
   | "assets"
   | "flow"
   | "energy"
@@ -100,6 +117,7 @@ type View =
 const VIEWS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "inbox", label: "Inbox" },
+  { id: "chat", label: "Assistant" },
   { id: "assets", label: "Assets" },
   { id: "flow", label: "Flow trend" },
   { id: "energy", label: "Energy" },
@@ -169,6 +187,12 @@ function NavIcon({ id }: { id: View }) {
         <>
           <rect x="2" y="4" width="12" height="9" rx="1.5" />
           <path d="M2.5 5.2 8 9l5.5-3.8" />
+        </>
+      )}
+      {id === "chat" && (
+        <>
+          <rect x="2.5" y="3" width="11" height="7.5" rx="1.5" />
+          <path d="M6 10.5 5 13l3-2.5" />
         </>
       )}
       {id === "assets" && (
@@ -531,6 +555,18 @@ export default function Page() {
 
   const [testResult, setTestResult] =
     useState<TestResult | null>(null);
+
+  const [turns, setTurns] =
+    useState<ChatTurn[]>([]);
+
+  const [chatInput, setChatInput] =
+    useState("");
+
+  const [chatBusy, setChatBusy] =
+    useState(false);
+
+  const [chatIssue, setChatIssue] =
+    useState<ChatIssue | null>(null);
 
   const sequence = useRef(0);
 
@@ -930,6 +966,65 @@ export default function Page() {
     }
   }
 
+  async function ask() {
+    const message = chatInput.trim();
+
+    if (!message || chatBusy) return;
+
+    setChatBusy(true);
+    setChatIssue(null);
+
+    try {
+      const response = await fetch(`${API}/api/v1/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message })
+      });
+
+      if (!response.ok) {
+        setChatIssue({
+          detail: await errorText(
+            response,
+            `Assistant ${response.status}`
+          ),
+          tone: response.status === 503 ? "note" : "error"
+        });
+        return;
+      }
+
+      const data: { reply: string } =
+        await response.json();
+
+      const reply =
+        typeof data.reply === "string"
+          ? data.reply.trim()
+          : "";
+
+      if (!reply) {
+        setChatIssue({
+          detail: "The assistant returned an empty reply.",
+          tone: "note"
+        });
+        return;
+      }
+
+      setTurns(current =>
+        [
+          ...current,
+          { question: message, reply }
+        ].slice(-10)
+      );
+      setChatInput("");
+    } catch (e) {
+      setChatIssue({
+        detail: e instanceof Error ? e.message : String(e),
+        tone: "error"
+      });
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
   const selected = snapshot?.assets.find(
     a => a.asset_id === asset
   );
@@ -1131,6 +1226,10 @@ export default function Page() {
       title: "Alert inbox",
       sub: "Equipment alerts, acknowledgement and email delivery"
     },
+    chat: {
+      title: "Operations assistant",
+      sub: "Ask about status, faults, energy or maintenance · answers from the live dashboard"
+    },
     assets: {
       title: "Assets",
       sub: "Pump priority and the selected asset's evidence"
@@ -1175,7 +1274,8 @@ export default function Page() {
       view === "energy",
     remote: view === "overview",
     settings: view === "settings",
-    inbox: view === "inbox"
+    inbox: view === "inbox",
+    chat: view === "chat"
   };
 
   const controlsVisible =
@@ -2138,6 +2238,150 @@ export default function Page() {
               <p className="card-foot">
                 Acknowledging records the decision here. It does
                 not stop the pump or dispatch an engineer.
+              </p>
+            </section>
+            )}
+
+            {show.chat && (
+            <section
+              className="card c-chat"
+              style={{ "--i": 0 } as CSSProperties}
+              aria-labelledby="chat-title"
+            >
+              <div className="card-head">
+                <h2 id="chat-title">Ask about this dashboard</h2>
+                <span className="card-unit">
+                  live dashboard context
+                </span>
+              </div>
+
+              {turns.length === 0 && (
+                <div className="chat-empty">
+                  <p className="card-note">
+                    Ask about status, faults, energy or
+                    maintenance timing. Try one of these:
+                  </p>
+
+                  <ul className="chat-examples">
+                    {CHAT_EXAMPLES.map(example => (
+                      <li key={example}>
+                        <button
+                          type="button"
+                          className="chat-chip"
+                          onClick={() =>
+                            setChatInput(example)
+                          }
+                        >
+                          {example}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {turns.length > 0 && (
+                <div
+                  className="chat-log"
+                  role="region"
+                  aria-label="Assistant transcript"
+                >
+                  {turns.map((turn, index) => (
+                    <div
+                      className="chat-turn"
+                      key={`${index}-${turn.question}`}
+                    >
+                      <p className="chat-line">
+                        <span className="chat-who">You</span>
+                        <span className="chat-text">
+                          {turn.question}
+                        </span>
+                      </p>
+
+                      <p
+                        className="chat-line"
+                        aria-live={
+                          index === turns.length - 1
+                            ? "polite"
+                            : undefined
+                        }
+                      >
+                        <span className="chat-who">
+                          Assistant
+                        </span>
+                        <span className="chat-text">
+                          {turn.reply}
+                        </span>
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="chat-composer">
+                <label className="field">
+                  <span className="field-label">
+                    Your question
+                  </span>
+
+                  <textarea
+                    name="chat-message"
+                    rows={3}
+                    maxLength={500}
+                    placeholder="Ask about status, faults, energy or maintenance timing"
+                    value={chatInput}
+                    onChange={event =>
+                      setChatInput(event.target.value)
+                    }
+                    onKeyDown={event => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        void ask();
+                      }
+                    }}
+                  />
+                </label>
+
+                <div className="chat-actions">
+                  <p className="chat-help">
+                    Enter sends. Shift+Enter adds a line.
+                  </p>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={
+                      chatBusy || chatInput.trim() === ""
+                    }
+                    aria-busy={chatBusy}
+                    onClick={() => void ask()}
+                  >
+                    Send
+                  </button>
+                </div>
+              </div>
+
+              {chatIssue && (
+                <p
+                  className="chat-note"
+                  data-tone={chatIssue.tone}
+                  role={
+                    chatIssue.tone === "error"
+                      ? "alert"
+                      : "status"
+                  }
+                >
+                  {chatIssue.detail}
+                </p>
+              )}
+
+              <p className="card-foot">
+                Answers come from the live dashboard.
+                Advisory only.
               </p>
             </section>
             )}
