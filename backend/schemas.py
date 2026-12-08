@@ -4,6 +4,7 @@ from pydantic import (
     ConfigDict,
     Field,
     AwareDatetime,
+    field_validator,
     model_validator
 )
 
@@ -98,3 +99,39 @@ class Telemetry(BaseModel):
                 )
 
         return self
+
+
+class AlertSettings(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    alert_email: str = Field(
+        default="",
+        max_length=200
+    )
+
+    email_enabled: bool = True
+
+    @field_validator("alert_email")
+    @classmethod
+    def valid_address(cls, value):
+
+        value = value.strip()
+
+        if not value:
+            return ""
+
+        if " " in value or value.count("@") != 1:
+            raise ValueError("Invalid email address")
+
+        local, domain = value.split("@")
+
+        if (
+            not local
+            or "." not in domain
+            or domain.startswith(".")
+            or domain.endswith(".")
+        ):
+            raise ValueError("Invalid email address")
+
+        return value
