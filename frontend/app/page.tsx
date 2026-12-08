@@ -624,7 +624,7 @@ export default function Page() {
 
     try {
       const response = await fetch(
-        `${API}/api/v1/alerts?limit=50`,
+        `${API}/api/v1/alerts?limit=200`,
         { cache: "no-store" }
       );
 
@@ -846,9 +846,7 @@ export default function Page() {
         current.map(a => (a.id === updated.id ? updated : a))
       );
 
-      if (updated.acked_at) {
-        setUnread(current => Math.max(0, current - 1));
-      }
+      void refreshAlerts();
     } catch (e) {
       setInboxError(
         e instanceof Error ? e.message : String(e)

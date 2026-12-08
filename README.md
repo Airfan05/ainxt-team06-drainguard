@@ -101,7 +101,7 @@ Requirements: Python 3.11+ and Node.js 20.9+.
 python -m venv .venv
 pip install -r requirements.txt
 python -m pytest -q
-python -m uvicorn backend.main:app --reload --port 8000
+python -m uvicorn backend.main:app --reload --port 8001
 ```
 
 Activate the virtual environment before installing
@@ -167,6 +167,7 @@ in the dashboard database.
 | `DRAINGUARD_SMTP_FROM` | sender user | Envelope sender |
 | `DRAINGUARD_SMTP_TLS` | auto | `ssl`, `starttls` or `none` |
 | `DRAINGUARD_ALERT_TO` | none | Fallback recipient when the dashboard has none |
+| `DRAINGUARD_ADMIN_KEY` | none | When set, acknowledge, test-send and settings require the `X-Admin-Key` header |
 
 ### What counts as a genuine alert
 

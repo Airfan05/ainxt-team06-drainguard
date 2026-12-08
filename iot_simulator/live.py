@@ -171,6 +171,7 @@ def run(
 
     sent = 0
     tick = 0
+    started = time.monotonic()
 
     try:
 
@@ -179,8 +180,10 @@ def run(
             if ticks is not None and tick >= ticks:
                 break
 
-            if tick:
-                sleep(interval)
+            delay = started + tick * interval - time.monotonic()
+
+            if delay > 0:
+                sleep(delay)
 
             for pump in pumps:
 
