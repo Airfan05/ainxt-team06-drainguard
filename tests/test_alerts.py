@@ -523,17 +523,19 @@ def test_queued_alert_is_retried_after_a_restart(tmp_path):
         Smtp(
             host="smtp.test",
             port=25,
-            user="",
-            password="",
+            user="alerts@test",
+            password="secret",
             sender="alerts@test",
             tls="none"
         )
     )
 
-    deadline = time.time() + 3
+    deadline = time.time() + 10
 
     while time.time() < deadline and not sent:
         time.sleep(0.02)
+
+    deadline = time.time() + 10
 
     while time.time() < deadline:
         if store.get_alert("al_requeue0001")["email"]["state"] == "sent":

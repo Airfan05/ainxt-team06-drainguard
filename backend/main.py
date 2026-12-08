@@ -13,10 +13,17 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.alerts import Monitor, PolicyConfig
+from backend.chat import (
+    Chat,
+    ChatUnavailable,
+    Rejected,
+    TooMany,
+    build_context
+)
 from backend.env import load_env
 from backend.llm import Advisor, Llm
 from backend.mailer import Mailer
-from backend.schemas import AlertSettings, Telemetry
+from backend.schemas import AlertSettings, ChatRequest, Telemetry
 from backend.store import Store
 from ai_engine.model import Baseline, evaluate
 from iot_simulator.generate import replay
@@ -102,6 +109,8 @@ mailer = Mailer(store)
 llm = Llm.from_env()
 
 advisor = Advisor(store, llm)
+
+chat = Chat(llm)
 
 monitor = Monitor(
     store,
@@ -453,4 +462,44 @@ def settings_payload():
             "email_enabled", True
         ),
         "smtp_configured": mailer.smtp.configured
+    }
+
+
+@app.post("/api/v1/chat")
+def ask_assistant(payload: ChatRequest):
+
+    if not llm.configured:
+        raise HTTPException(
+            503,
+            "The assistant is not configured on this server."
+        )
+
+    context = build_context(
+        snapshot(),
+        store.list_alerts(10),
+        asdict(monitor.config)
+    )
+
+    try:
+
+        reply = chat.ask(payload.message, context)
+
+    except TooMany as error:
+
+        raise HTTPException(429, str(error))
+
+    except Rejected as error:
+
+        raise HTTPException(400, str(error))
+
+    except ChatUnavailable:
+
+        raise HTTPException(
+            503,
+            "The assistant is not available right now."
+        )
+
+    return {
+        "reply": reply,
+        "model": llm.model
     }

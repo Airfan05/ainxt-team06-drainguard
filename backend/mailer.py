@@ -3,10 +3,13 @@ import queue
 import smtplib
 import ssl
 import threading
+import time
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
+
+import httpx
 
 from backend.store import Store
 
@@ -29,6 +32,10 @@ class Smtp:
     password: str
     sender: str
     tls: str
+    auth: str = "password"
+    client_id: str = ""
+    client_secret: str = ""
+    refresh_token: str = ""
 
     @classmethod
     def from_env(cls):
@@ -48,20 +55,51 @@ class Smtp:
             user=user,
             password=os.getenv("DRAINGUARD_SMTP_PASSWORD", ""),
             sender=os.getenv("DRAINGUARD_SMTP_FROM", "") or user,
-            tls=tls
+            tls=tls,
+            auth=os.getenv(
+                "DRAINGUARD_SMTP_AUTH", "password"
+            ).lower(),
+            client_id=os.getenv("DRAINGUARD_OAUTH_CLIENT_ID", ""),
+            client_secret=os.getenv(
+                "DRAINGUARD_OAUTH_CLIENT_SECRET", ""
+            ),
+            refresh_token=os.getenv(
+                "DRAINGUARD_OAUTH_REFRESH_TOKEN", ""
+            )
         )
 
     @property
     def configured(self):
-        return bool(self.host and self.sender)
+
+        if not (self.host and self.sender and self.user):
+            return False
+
+        if self.auth == "oauth2":
+
+            return bool(
+                self.client_id
+                and self.client_secret
+                and self.refresh_token
+            )
+
+        return bool(self.password)
+
+
+def oauth_string(user, token):
+
+    return f"user={user}\x01auth=Bearer {token}\x01\x01"
 
 
 class Mailer:
 
-    def __init__(self, store: Store, smtp: Smtp | None = None):
+    def __init__(self, store: Store, smtp: Smtp | None = None, transport=None):
 
         self.store = store
         self.smtp = smtp or Smtp.from_env()
+        self.transport = transport
+        self._token = None
+        self._token_expiry = 0.0
+        self._token_lock = threading.Lock()
         self.queue = queue.Queue()
         self.worker = threading.Thread(
             target=self._drain,
@@ -146,6 +184,44 @@ class Mailer:
 
         return "sent", None
 
+    def _access_token(self):
+
+        with self._token_lock:
+
+            if self._token and time.time() < self._token_expiry - 60:
+                return self._token
+
+            url = os.getenv(
+                "DRAINGUARD_OAUTH_TOKEN_URL",
+                "https://oauth2.googleapis.com/token"
+            )
+
+            with httpx.Client(
+                timeout=10,
+                transport=self.transport
+            ) as client:
+
+                response = client.post(
+                    url,
+                    data={
+                        "grant_type": "refresh_token",
+                        "client_id": self.smtp.client_id,
+                        "client_secret": self.smtp.client_secret,
+                        "refresh_token": self.smtp.refresh_token
+                    }
+                )
+
+                response.raise_for_status()
+
+                body = response.json()
+
+            self._token = body["access_token"]
+            self._token_expiry = time.time() + int(
+                body.get("expires_in", 3600)
+            )
+
+            return self._token
+
     def _deliver(self, to, subject, body):
 
         message = EmailMessage()
@@ -183,7 +259,20 @@ class Mailer:
             if self.smtp.tls == "starttls":
                 server.starttls(context=context)
 
-            if self.smtp.user:
+            if self.smtp.auth == "oauth2":
+
+                token = self._access_token()
+
+                server.auth(
+                    "XOAUTH2",
+                    lambda challenge=None: oauth_string(
+                        self.smtp.user, token
+                    ),
+                    initial_response_ok=True
+                )
+
+            elif self.smtp.user:
+
                 server.login(
                     self.smtp.user,
                     self.smtp.password

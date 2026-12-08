@@ -52,6 +52,13 @@ class Llm:
 
     def advise(self, alert):
 
+        return self.complete(
+            SYSTEM,
+            [{"role": "user", "content": prompt_for(alert)}]
+        )
+
+    def complete(self, system, messages, max_tokens=400):
+
         if not self.configured:
             return None
 
@@ -72,14 +79,11 @@ class Llm:
                         "messages": [
                             {
                                 "role": "system",
-                                "content": SYSTEM
+                                "content": system
                             },
-                            {
-                                "role": "user",
-                                "content": prompt_for(alert)
-                            }
+                            *messages
                         ],
-                        "max_tokens": 400,
+                        "max_tokens": max_tokens,
                         "temperature": 0.2
                     }
                 )

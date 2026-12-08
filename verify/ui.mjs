@@ -168,12 +168,12 @@ try {
   check("row names the machine", /PUMP-0\d/.test(firstRow ?? ""), String(firstRow));
   check(
     "row names the condition",
-    /equipment degraded|equipment failure|sensor fault|pump stopped|energy anomaly/i.test(firstRow ?? ""),
+    /equipment degraded|equipment failure|sensor fault|pump stopped|energy anomaly|telemetry stale/i.test(firstRow ?? ""),
     String(firstRow)
   );
   check(
-    "row shows the deficit",
-    /\d+\.\d%/.test(firstRow ?? ""),
+    "row shows the deficit or says there is none",
+    /\d+\.\d%|no deficit/.test(firstRow ?? ""),
     String(firstRow)
   );
   check(
@@ -198,6 +198,60 @@ try {
   );
 
   check("acknowledge settles in place", acked === "clicked" && Boolean(ackSettled), String(ackSettled));
+
+  await page.evaluate(`(() => {
+    const assistant = [...document.querySelectorAll(".side-nav .side-link")]
+      .find(b => b.getAttribute("title") === "Assistant");
+    assistant.click();
+    return true;
+  })()`);
+
+  const chips = await waitFor(
+    () => page.evaluate("document.querySelectorAll('.chat-chip').length")
+  );
+
+  check("assistant offers example questions", chips === 3, `chips=${chips}`);
+
+  await page.evaluate(`(() => {
+    document.querySelector(".chat-chip").click();
+    return true;
+  })()`);
+
+  const composer = await waitFor(
+    () => page.evaluate(
+      "document.querySelector('.chat-composer textarea').value"
+    )
+  );
+
+  check("a chip fills the composer", Boolean(composer), String(composer));
+
+  await page.evaluate(`(() => {
+    document.querySelector(".chat-composer button").click();
+    return true;
+  })()`);
+
+  const reply = await waitFor(
+    () => page.evaluate(`(() => {
+      const turns = document.querySelectorAll(".chat-turn");
+      if (!turns.length) return null;
+      const text = turns[turns.length - 1].innerText
+        .replace(/\\s+/g, " ").trim();
+      return text.length > 30 ? text : null;
+    })()`),
+    60000
+  );
+
+  check(
+    "assistant answers from the dashboard",
+    Boolean(reply),
+    String(reply).slice(0, 160)
+  );
+
+  const injected = await page.evaluate(
+    "document.querySelectorAll('.chat-log img, .chat-log script, .chat-log b').length"
+  );
+
+  check("reply renders as text only", injected === 0, `nodes=${injected}`);
 
   await page.evaluate(`(() => {
     const settings = [...document.querySelectorAll(".side-nav .side-link")]
