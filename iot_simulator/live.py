@@ -14,6 +14,8 @@ from typing import Callable
 
 from iot_simulator.generate import healthy_flow
 
+from backend.env import load_env
+
 
 DEFAULT_URL = "http://localhost:8001"
 
@@ -207,6 +209,8 @@ def run(
 
 
 def main() -> int:
+
+    load_env()
 
     parser = argparse.ArgumentParser(
         prog="iot_simulator.live",

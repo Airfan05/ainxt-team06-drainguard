@@ -107,6 +107,11 @@ python -m uvicorn backend.main:app --reload --port 8001
 Activate the virtual environment before installing
 dependencies.
 
+Copy `.env.example` to `.env` and fill in the sender account. The service and
+the simulator both read it, and the real environment wins when both set a key.
+For Gmail, enable two-factor authentication and create an App Password, then
+paste the 16 characters without spaces into `DRAINGUARD_SMTP_PASSWORD`.
+
 API documentation:
 http://localhost:8000/docs
 
@@ -151,6 +156,32 @@ it.
 The recipient and the email enable switch live in the dashboard under
 Settings. SMTP credentials stay in the server environment and are never stored
 in the dashboard database.
+
+### Storing the sender credentials
+
+Use the vault rather than an environment variable in your shell history. It
+encrypts the app password with Windows DPAPI, so only your Windows account on
+this machine can read it.
+
+```powershell
+pwsh -File tools\vault.ps1 set
+pwsh -File tools\vault.ps1 show
+pwsh -File tools\vault.ps1 test you@example.com
+pwsh -File tools\vault.ps1 serve
+```
+
+`set` asks for the SMTP host, port, Gmail address and the app password, and
+writes `%USERPROFILE%\.drainguard\vault.json`. The password field holds a
+DPAPI blob, and the file and its folder are granted to your account only.
+`show` prints everything except the password, plus whether it still decrypts.
+`test` sends one message through the real mailer and prints the result.
+`serve` decrypts into the child process environment and starts uvicorn, so the
+running server sees the credentials and nothing else does.
+
+Gmail needs 2FA on the account and an App Password, not the account password.
+Create one at `https://myaccount.google.com/apppasswords`.
+
+`pwsh -File tools\vault.ps1 clear` deletes the vault.
 
 | Variable | Default | Meaning |
 |---|---|---|

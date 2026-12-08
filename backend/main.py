@@ -13,12 +13,15 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.alerts import Monitor, PolicyConfig
+from backend.env import load_env
 from backend.mailer import Mailer
 from backend.schemas import AlertSettings, Telemetry
 from backend.store import Store
 from ai_engine.model import Baseline, evaluate
 from iot_simulator.generate import replay
 
+
+load_env()
 
 MODE = os.getenv("DRAINGUARD_MODE", "demo")
 
