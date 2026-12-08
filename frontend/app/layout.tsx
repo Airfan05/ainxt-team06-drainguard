@@ -7,13 +7,22 @@ export const metadata = {
     "AI & 5G-Enabled Predictive Drainage Intelligence"
 };
 
+// Sets data-theme and data-sidebar before first paint so neither the
+// saved theme nor the sidebar state jumps on load.
+const themeScript = `(function(){try{var t=localStorage.getItem('drainguard.theme');if(t!=='dark'&&t!=='light'){t=window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';}document.documentElement.setAttribute('data-theme',t);var s=localStorage.getItem('drainguard.sidebar');if(s!=='open'&&s!=='closed'){s=window.innerWidth<=720?'closed':'open';}document.documentElement.setAttribute('data-sidebar',s);}catch(e){document.documentElement.setAttribute('data-theme','dark');document.documentElement.setAttribute('data-sidebar','open');}})();`;
+
 export default function RootLayout({
   children
 }: {
   children: ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{ __html: themeScript }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );
