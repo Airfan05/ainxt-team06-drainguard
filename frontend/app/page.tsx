@@ -339,6 +339,9 @@ export default function Page() {
   const [snapshot, setSnapshot] =
     useState<Snapshot | null>(null);
 
+  const [adviceByAsset, setAdviceByAsset] =
+    useState<Record<string, string>>({});
+
   const [rows, setRows] =
     useState<Point[]>([]);
 
@@ -407,6 +410,38 @@ export default function Page() {
       if (mine !== sequence.current) return;
 
       setSnapshot(data);
+
+      // Model-written operator notes, when the backend has a model key set.
+      // Each is two sentences of guidance; the rule-based text stays the alert.
+      try {
+        const notesResponse = await fetch(
+          `${API}/api/v1/alerts`,
+          { cache: "no-store" }
+        );
+
+        if (notesResponse.ok) {
+          const payload: {
+            alerts?: {
+              asset_id: string;
+              advice: string | null;
+            }[];
+          } = await notesResponse.json();
+
+          const notes: Record<string, string> = {};
+
+          for (const alert of payload.alerts ?? []) {
+            if (alert.advice && alert.advice.trim()) {
+              notes[alert.asset_id] = alert.advice.trim();
+            }
+          }
+
+          if (mine === sequence.current) {
+            setAdviceByAsset(notes);
+          }
+        }
+      } catch {
+        // A missing model key is not an error: the rule text still stands.
+      }
 
       if (
         data.assets.some(
@@ -1626,6 +1661,15 @@ export default function Page() {
                 {selected?.recommendation ||
                   "No diagnosis available."}
               </p>
+
+              {selected && adviceByAsset[selected.asset_id] && (
+                <p className="advisory-model">
+                  <span className="advisory-model-tag">
+                    Model note
+                  </span>
+                  {adviceByAsset[selected.asset_id]}
+                </p>
+              )}
 
               <p className="card-note">
                 {`Status: ${label(selected?.status ?? "no data")}. ` +

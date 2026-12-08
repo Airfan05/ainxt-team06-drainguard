@@ -1,121 +1,63 @@
 # DrainGuard
 
-### AI & 5G-Enabled Predictive Drainage Intelligence
+**AI & 5G-Enabled Predictive Drainage Intelligence** — AI NXT 2026, Team 06, Challenge 04.
 
-![AI NXT](https://img.shields.io/badge/AI_NXT-2026-0891B2)
-![Team](https://img.shields.io/badge/TEAM-06-111827)
-![Challenge](https://img.shields.io/badge/CHALLENGE-04-0891B2)
-![Status](https://img.shields.io/badge/STATUS-PROTOTYPE-orange)
+A running pump is not necessarily a healthy pump. DrainGuard learns what a healthy pump's flow
+and power draw should be at the current water level, compares that with what it measures, and
+raises an advisory before a clogged impeller or a blocked discharge pipe turns into a flood.
 
-> Detect deterioration. Prevent inundation.
+> Software simulation. Sensor readings, network conditions and inspection frames are synthetic.
+> Advisory only: this application never commands a pump. No live 5G link, camera feed or
+> validated field measurement is represented.
 
-## Overview
+---
 
-A running pump is not necessarily a healthy pump.
+## What is in the repository
 
-DrainGuard is an AI and 5G-enabled predictive
-maintenance platform designed to detect progressive
-drainage pump deterioration before it contributes
-to equipment failure and operational disruption.
+| Path | What it does |
+|---|---|
+| `backend/` | FastAPI service: telemetry ingest, snapshot, alert store, policy, e-mail, model notes |
+| `ai_engine/` | The trained baseline models (expected flow, expected power) and residual evaluation |
+| `iot_simulator/` | Synthetic pump feed, live pacer, scenario scripts |
+| `5g-gateway/` | Sends telemetry to the API the way an edge gateway would |
+| `frontend/` | Next.js dashboard, single page, light and dark theme |
+| `native/` | Electron shell for Windows, Capacitor project for Android |
+| `tests/` | pytest suite for the API, models, alerts and simulator |
+| `verify/` | Browser check that drives the running dashboard |
 
-Developed for AI NXT 2026, Challenge 04:
-Resilient Infrastructure and Equipment.
+---
 
-## Problem Statement
+## Run it on a new laptop
 
-Conventional threshold-based monitoring may identify
-critical water levels without detecting gradual
-declines in drainage equipment performance.
+Prerequisites: **Python 3.11+**, **Node.js 20.9+**, and Git. Windows, macOS and Linux all work.
 
-DrainGuard aims to identify these abnormalities
-earlier and provide actionable maintenance evidence.
+### 1. Get the code
 
-## Core Capabilities
-
-- Machine-learning healthy-flow prediction
-- Progressive equipment deterioration detection
-- Context-aware diagnostic recommendations
-- Multiple-pump maintenance prioritisation
-- Energy intensity analysis
-- Synthetic historical equipment replay
-- Authenticated telemetry ingestion
-- Stale-data detection
-- 5G remote inspection (planned)
-
-## System Architecture
-
-```mermaid
-flowchart TD
-    A[Drainage Pumps and Sensors]
-    B[Read-only IoT Gateway]
-    C[5G Network]
-    D[FastAPI Backend]
-    E[Machine Learning Engine]
-    F[Diagnostic Intelligence]
-    G[Maintenance Prioritisation]
-    H[Operations Dashboard]
-    I[Remote Inspection - Planned]
-    J[Human-approved Maintenance]
-    K[Independent Local Controller]
-
-    A --> B
-    A --> K
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    F --> G
-    G --> H
-    C --> I
-    I --> H
-    H --> J
+```bash
+git clone https://github.com/MadLuffy15/ainxt-team06-drainguard.git
+cd ainxt-team06-drainguard
 ```
 
-## Technology Stack
-
-| Component | Technology |
-|---|---|
-| Frontend | Next.js, React, TypeScript |
-| Backend | Python, FastAPI |
-| Machine Learning | Scikit-learn |
-| Simulation | NumPy |
-| Connectivity | 5G, HTTP |
-| Remote Inspection | WebRTC - planned |
-
-## Team 06
-
-| Member | Role |
-|---|---|
-| Kitten | Team Lead & Principal Solutions Architect |
-| Ahmad Irfan | 5G & Remote Inspection Engineer |
-| Muhammad Akmal Fahmi | Electrical & Predictive Maintenance Engineer |
-| Bushra Dahri | Product & Research Analyst (provisional) |
-
-## Local Installation
-
-Requirements: Python 3.11+ and Node.js 20.9+.
-
-### Backend
+### 2. Backend
 
 ```bash
 python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
+
 pip install -r requirements.txt
-python -m pytest -q
+python -m pytest -q                 # expect all tests to pass
 python -m uvicorn backend.main:app --reload --port 8001
 ```
 
-Activate the virtual environment before installing
-dependencies.
+The API is now at <http://localhost:8001>, with the interactive docs at
+<http://localhost:8001/docs>.
 
-Copy `.env.example` to `.env` and fill in the sender account. The service and
-the simulator both read it, and the real environment wins when both set a key.
-For Gmail, enable two-factor authentication and create an App Password, then
-paste the 16 characters without spaces into `DRAINGUARD_SMTP_PASSWORD`.
+### 3. Frontend
 
-API documentation:
-http://localhost:8000/docs
-
-### Frontend
+In a second terminal:
 
 ```bash
 cd frontend
@@ -123,153 +65,97 @@ npm install
 npm run dev
 ```
 
-Dashboard:
-http://localhost:3000
+The dashboard is at <http://localhost:3000>.
 
-## Live Alerting
+The dashboard calls its own origin and Next.js proxies `/api/v1/*` to the API, so it works on
+any port and the backend's CORS list is not a constraint. If the API runs somewhere other than
+`http://localhost:8001`, set the origin in `frontend/.env.local`:
 
-A live feed writes a new sample every five seconds. The model judges each
-sample, and a policy layer decides whether the judgement is sustained enough to
-page someone.
+```
+DRAINGUARD_API_ORIGIN=http://localhost:8001
+```
+
+### 4. Check it
+
+- Dashboard loads and shows three pumps with a flow trend.
+- `http://localhost:8001/api/v1/health` returns `{"status":"ok", ...}`.
+- `frontend` build: `npm run build` exits 0.
+
+---
+
+## API keys and settings
+
+Everything below is optional except the ingest key, which is only needed when you send telemetry
+from the simulator or gateway. Copy `.env.example` to `.env` in the repository root and fill in
+what you need. `.env` is gitignored; never commit it.
+
+| Variable | Required? | What it is |
+|---|---|---|
+| `DRAINGUARD_MODE` | no | `demo` seeds synthetic history at start, `live` waits for telemetry. Default `demo`. |
+| `DRAINGUARD_INGEST_KEY` | **yes for live ingest** | Shared secret the simulator sends as `X-Ingest-Key`. Any long random string. Without it, `/api/v1/telemetry` refuses writes. |
+| `DRAINGUARD_DB` | no | SQLite file path, default `data/drainguard.db`. |
+| `DRAINGUARD_LLM_API_KEY` | no | Key for the operator-note model. Without it, alerts keep their rule-based text — the app is fully functional. |
+| `DRAINGUARD_LLM_BASE_URL` | no | OpenAI-compatible endpoint. Default `https://api.experientiallabs.ai/v1`. |
+| `DRAINGUARD_LLM_MODEL` | no | Default `deepseek-v4.1-flash-1017`. |
+| `DRAINGUARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` | no | E-mail delivery for alerts. For Gmail, enable 2FA and create an App Password. Leave blank to disable e-mail. |
+| `DRAINGUARD_ALERT_TO` | no | Default recipient; the dashboard setting overrides it. |
+| `DRAINGUARD_ADMIN_KEY` | no | When set, acknowledge, settings and test-send require this header. |
+
+**The model note is cosmetic, not load-bearing.** `deepseek-v4.1-flash-1017` writes two
+sentences of operator guidance *after* the rule engine has already decided the alert. It cannot
+raise, suppress or reclassify an alert, and with no key everything still works.
+
+Get the Experiential Labs key from your account dashboard, then paste it into `.env`:
+
+```
+DRAINGUARD_LLM_API_KEY=your-key-here
+```
+
+---
+
+## Native shells
+
+**Windows** (Electron):
 
 ```bash
-# terminal 1
-DRAINGUARD_MODE=live \
-DRAINGUARD_INGEST_KEY=dev-key \
-DRAINGUARD_SMTP_HOST=smtp.gmail.com \
-DRAINGUARD_SMTP_PORT=587 \
-DRAINGUARD_SMTP_USER=you@gmail.com \
-DRAINGUARD_SMTP_PASSWORD=app-password \
-DRAINGUARD_ALERT_TO=ops@example.com \
-python -m uvicorn backend.main:app --port 8001
-
-# terminal 2
-DRAINGUARD_INGEST_KEY=dev-key python -m iot_simulator.live --interval 5
+cd native
+npm install
+npx electron .
 ```
 
-PUMP-01 begins wearing at a random point in the first minute, loses about
-1.2 percent of predicted flow per sample, reaches a confirmed alert after
-roughly a minute of sustained deficit, recovers, then fails outright. PUMP-02
-runs healthy, loses its sensor for four samples, then shows a fouling episode
-at healthy flow. PUMP-03 cycles standby, running, then off. A storm window every
-five minutes lifts inflow above pump capacity and raises the water level.
+Set `DRAINGUARD_APP_URL` to point the shell somewhere other than the local dev server.
 
-Every alert kind therefore appears in one run of about 90 samples: degraded,
-failed, stopped, sensor fault and energy anomaly, plus a storm that correctly
-raises none. `--seed 7 --onset 1 --ticks 90` is the demonstration run;
-`--interval 5` is the calibrated cadence and `--interval 1` compresses it.
+**Android** (Capacitor): the app loads the running dashboard, so the phone must be on the same
+network as the laptop.
 
-The recipient and the email enable switch live in the dashboard under
-Settings. SMTP credentials stay in the server environment and are never stored
-in the dashboard database.
-
-### Storing the sender credentials
-
-Use the vault rather than an environment variable in your shell history. It
-encrypts the app password with Windows DPAPI, so only your Windows account on
-this machine can read it.
-
-```powershell
-pwsh -File tools\vault.ps1 set
-pwsh -File tools\vault.ps1 show
-pwsh -File tools\vault.ps1 test you@example.com
-pwsh -File tools\vault.ps1 serve
+```bash
+cd native
+npm install
+# set the dashboard URL in capacitor.config.ts (default http://192.168.0.5:3001)
+npx cap sync android
+cd android && ./gradlew assembleDebug
 ```
 
-`set` asks for the SMTP host, port, Gmail address and the app password, and
-writes `%USERPROFILE%\.drainguard\vault.json`. The password field holds a
-DPAPI blob, and the file and its folder are granted to your account only.
-`show` prints everything except the password, plus whether it still decrypts.
-`test` sends one message through the real mailer and prints the result.
-`serve` decrypts into the child process environment and starts uvicorn, so the
-running server sees the credentials and nothing else does.
+The APK lands in `native/android/app/build/outputs/apk/debug/app-debug.apk`. Install with
+`adb install app-debug.apk`, or copy it to the phone.
 
-Gmail needs 2FA on the account and an App Password, not the account password.
-Create one at `https://myaccount.google.com/apppasswords`.
+---
 
-`pwsh -File tools\vault.ps1 clear` deletes the vault.
+## Troubleshooting
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `DRAINGUARD_MODE` | `demo` | `live` allows ingest and keeps replay; `gateway` allows ingest only |
-| `DRAINGUARD_INGEST_KEY` | none | Required header `X-Ingest-Key` on every posted sample |
-| `DRAINGUARD_DB` | `data/drainguard.db` | Alerts, policy state and settings |
-| `DRAINGUARD_CONFIRM_SAMPLES` | `3` | Consecutive qualifying samples before an alert |
-| `DRAINGUARD_CLEAR_SAMPLES` | `6` | Consecutive clean samples before the alert clears |
-| `DRAINGUARD_ALERT_COOLDOWN_S` | `300` | Suppresses a repeat email for the same asset and kind |
-| `DRAINGUARD_FAILURE_DEFICIT_PCT` | `60` | Deficit that separates degraded from failed |
-| `DRAINGUARD_SMTP_HOST` | none | Empty means the inbox still records, the mail is skipped |
-| `DRAINGUARD_SMTP_PORT` | `587` | `465` switches to implicit TLS |
-| `DRAINGUARD_SMTP_USER` / `DRAINGUARD_SMTP_PASSWORD` | none | Sender account |
-| `DRAINGUARD_SMTP_FROM` | sender user | Envelope sender |
-| `DRAINGUARD_SMTP_TLS` | auto | `ssl`, `starttls` or `none` |
-| `DRAINGUARD_ALERT_TO` | none | Fallback recipient when the dashboard has none |
-| `DRAINGUARD_ADMIN_KEY` | none | When set, acknowledge, test-send and settings require the `X-Admin-Key` header |
-| `DRAINGUARD_LLM_BASE_URL` | `https://api.experientiallabs.ai/v1` | OpenAI-compatible endpoint |
-| `DRAINGUARD_LLM_MODEL` | `deepseek-v4.1-flash-1017` | Model that writes the operator note |
-| `DRAINGUARD_LLM_API_KEY` | none | Empty means no note and no model call |
+- **Dashboard says "Backend unavailable"** — the API is not on the origin in
+  `frontend/.env.local`. Start it on 8001 or change that value.
+- **No data, empty charts** — the API is in `live` mode with no telemetry yet. Switch
+  `DRAINGUARD_MODE=demo` or run the simulator.
+- **`npm install` fails on a locked-down machine** — `esbuild` needs its postinstall script
+  allowed; approve it and re-run.
+- **Port already in use** — the API defaults to 8001 here; 8000 works too if you update the
+  frontend origin.
 
-### What counts as a genuine alert
+---
 
-A single low reading is not an alert. Every kind needs consecutive qualified
-samples: three for degradation, sensor faults and failures, six clean samples
-before it clears. The email is sent once per asset and kind inside the cooldown
-and is marked `suppressed` on the alert when the inbox still has to record a
-repeat. Three conditions never alert, because the model has no basis to judge
-them: an operating point outside the training domain, a pump on standby, and
-inflow that exceeds pump capacity. A stale feed raises one inbox alert and no
-email, because the dashboard going quiet is itself the signal.
+## Limitations, stated plainly
 
-### What the language model does
-
-The two scikit-learn models judge flow and power. The policy decides whether
-that judgement becomes an alert. Only after the alert row exists does the
-language model run, to write one operator note of at most two sentences, which
-appears under the alert in the inbox.
-
-It cannot raise an alert, suppress one, change a severity or alter a number.
-If it is slow, unconfigured or down, the alert and its email still go out with
-the rule-based text. The note is stored in the alert row, so the dashboard
-shows it as soon as it arrives.
-
-## Demonstration Scenarios
-
-1. Healthy equipment operation
-2. Progressive pump deterioration
-3. Excessive incoming water
-4. Temporary abnormal reading
-5. Sensor malfunction
-6. Post-maintenance recovery
-
-## Prototype Limitations
-
-The initial ML model uses synthetic training data.
-The equipment model requires engineering validation.
-
-The initial backend uses in-memory storage.
-
-Live video streaming and verified 5G connectivity
-require additional implementation and testing.
-
-DrainGuard provides advisory recommendations only.
-Existing pump control and protective systems remain
-independent.
-
-## Competition
-
-AI NXT 2026
-Team 06
-Challenge 04
-
-Final Submission:
-10 December 2026, 12:00 PM MYT.
-
-## Development Workflow
-
-Use separate feature branches and pull requests.
-
-Capture actual WorkBuddy and CodeBuddy usage
-for Slide 04 of the competition pitch deck.
-
-Licensing is subject to team agreement.
-Developed by Team 06 for AI NXT 2026, Challenge 04: Resilient Infrastructure and Equipment.
+Synthetic training data, an in-memory-first SQLite store, and no physical pump, PLC/BMS
+integration, camera or live 5G. The model and policy require engineering validation before any
+site use. Human operator benefit is not evaluated.
