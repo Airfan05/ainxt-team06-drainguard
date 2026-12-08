@@ -124,6 +124,9 @@ class AlertSettings(BaseModel):
         if " " in value or value.count("@") != 1:
             raise ValueError("Invalid email address")
 
+        if any(ord(character) < 32 for character in value):
+            raise ValueError("Invalid email address")
+
         local, domain = value.split("@")
 
         if (

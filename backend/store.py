@@ -121,6 +121,35 @@ class Store:
 
         return [to_alert(row) for row in rows]
 
+    def queued_alerts(self, limit=50):
+
+        with self.lock:
+
+            rows = self.conn.execute(
+                """
+                SELECT * FROM alerts
+                WHERE email_state = 'queued'
+                ORDER BY raised_at ASC
+                LIMIT ?
+                """,
+                (limit,)
+            ).fetchall()
+
+        return [to_alert(row) for row in rows]
+
+    def states(self):
+
+        with self.lock:
+
+            rows = self.conn.execute(
+                "SELECT asset_id, data FROM asset_state"
+            ).fetchall()
+
+        return [
+            (row["asset_id"], json.loads(row["data"]))
+            for row in rows
+        ]
+
     def unread_count(self):
 
         with self.lock:
@@ -219,18 +248,21 @@ class Store:
 
         return json.loads(row["value"])
 
-    def set_setting(self, key, value):
+    def set_settings(self, pairs):
 
         with self.lock:
 
-            self.conn.execute(
+            self.conn.executemany(
                 """
                 INSERT INTO settings (key, value)
                 VALUES (?, ?)
                 ON CONFLICT (key) DO UPDATE
                 SET value = excluded.value
                 """,
-                (key, json.dumps(value))
+                [
+                    (key, json.dumps(value))
+                    for key, value in pairs.items()
+                ]
             )
 
             self.conn.commit()

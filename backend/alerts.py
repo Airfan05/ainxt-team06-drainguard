@@ -63,6 +63,7 @@ class Monitor:
         self.mailer = mailer
         self.config = config or PolicyConfig()
         self.seen = {}
+        self.seeded = False
 
     def observe(self, telemetry, result, now=None):
 
@@ -75,7 +76,7 @@ class Monitor:
         state["last_seen"] = now.isoformat()
         self.seen[asset] = now
 
-        qualifying = self.qualify(telemetry, result, state)
+        signal = self.qualify(telemetry, result, state)
         alerts = []
 
         if (
@@ -83,7 +84,7 @@ class Monitor:
             .get("telemetry_stale", {})
             .get("state") == "firing"
         ):
-            advance(state, "telemetry_stale", False, now, 1, 1)
+            advance(state, "telemetry_stale", "normal", now, 1, 1)
 
         for kind in KINDS:
 
@@ -91,14 +92,14 @@ class Monitor:
                 continue
 
             required = (
-                1 if kind == "equipment_stopped"
+                2 if kind == "equipment_stopped"
                 else self.config.confirm_samples
             )
 
             fired, previous = advance(
                 state,
                 kind,
-                qualifying[kind],
+                signal[kind],
                 now,
                 required,
                 self.config.clear_samples
@@ -118,6 +119,10 @@ class Monitor:
 
         state["last_status"] = result["status"]
         state["last_pump_status"] = telemetry.pump_status
+        state["ever_running"] = (
+            state.get("ever_running", False)
+            or telemetry.pump_status == "running"
+        )
 
         self.store.save_state(asset, state)
 
@@ -126,6 +131,22 @@ class Monitor:
     def check_stale(self, now=None):
 
         now = now or datetime.now(timezone.utc)
+
+        if not self.seeded:
+
+            for asset, data in self.store.states():
+
+                if (
+                    data.get("last_pump_status") == "running"
+                    and data.get("last_seen")
+                ):
+                    self.seen.setdefault(
+                        asset,
+                        datetime.fromisoformat(data["last_seen"])
+                    )
+
+            self.seeded = True
+
         alerts = []
 
         for asset, seen_at in list(self.seen.items()):
@@ -143,7 +164,7 @@ class Monitor:
             fired, previous = advance(
                 state,
                 "telemetry_stale",
-                True,
+                "qualify",
                 now,
                 1,
                 self.config.clear_samples
@@ -168,46 +189,63 @@ class Monitor:
 
     def qualify(self, telemetry, result, state):
 
-        qualifying = {kind: False for kind in KINDS}
+        signal = {kind: "normal" for kind in KINDS}
 
         if telemetry.sensor_status != "ok":
 
-            qualifying["sensor_fault"] = True
+            if telemetry.pump_status == "running":
+                signal["sensor_fault"] = "qualify"
 
-            return qualifying
+            return signal
 
-        if (
-            state.get("last_pump_status") == "running"
-            and telemetry.pump_status == "off"
-        ):
+        if telemetry.pump_status == "off":
 
-            qualifying["equipment_stopped"] = True
+            signal["equipment_stopped"] = (
+                "qualify"
+                if state.get("ever_running")
+                else "abnormal"
+            )
+
+        kind, level = self.equipment_level(result)
+
+        if kind:
+            signal[kind] = level
+
+        return signal
+
+    def equipment_level(self, result):
 
         status = result["status"]
+
+        if status not in ("maintenance", "watch"):
+            return None, "normal"
+
         deficit = result.get("deficit_pct")
         actual = result.get("actual_flow_lpm")
         expected = result.get("expected_flow_lpm")
 
-        if status == "maintenance":
+        collapsed = (
+            actual is not None
+            and expected
+            and actual <= expected * 0.05
+        )
 
-            collapsed = (
-                actual is not None
-                and expected
-                and actual <= expected * 0.05
-            )
+        failed = (
+            deficit is not None
+            and deficit >= self.config.failure_deficit_pct
+        ) or collapsed
 
-            if (
-                deficit is not None
-                and deficit >= self.config.failure_deficit_pct
-            ) or collapsed:
+        kind = (
+            "equipment_failed" if failed
+            else "equipment_degraded"
+        )
 
-                qualifying["equipment_failed"] = True
+        level = (
+            "qualify" if status == "maintenance"
+            else "abnormal"
+        )
 
-            else:
-
-                qualifying["equipment_degraded"] = True
-
-        return qualifying
+        return kind, level
 
     def _raise(
         self,
@@ -270,16 +308,18 @@ def new_state():
     return {
         "last_status": "unknown",
         "last_pump_status": "unknown",
+        "ever_running": False,
         "last_seen": None,
         "kinds": {}
     }
 
 
-def advance(state, kind, qualifying, now, required, clear_required):
+def advance(state, kind, signal, now, required, clear_required):
     """Move one kind's machine forward.
 
-    Returns (fired, previous_fire) so the caller can decide the email
-    cooldown against the fire that came before this one.
+    signal is qualify, abnormal or normal. An abnormal sample neither
+    confirms nor clears, so a wobble cannot shorten a clear run.
+    Returns (fired, previous_fire).
     """
 
     entry = state.setdefault("kinds", {}).setdefault(
@@ -294,7 +334,7 @@ def advance(state, kind, qualifying, now, required, clear_required):
 
     if entry["state"] in ("normal", "pending"):
 
-        if not qualifying:
+        if signal != "qualify":
 
             entry["confirm"] = 0
             entry["state"] = "normal"
@@ -317,7 +357,7 @@ def advance(state, kind, qualifying, now, required, clear_required):
 
         return True, previous
 
-    if qualifying:
+    if signal != "normal":
 
         entry["clear"] = 0
 

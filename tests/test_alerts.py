@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+import time
+
 import pytest
 
 from fastapi.testclient import TestClient
@@ -223,21 +225,73 @@ def test_stale_rearms_after_the_feed_returns(rig):
     assert len(monitor.check_stale(NOW + timedelta(seconds=120))) == 1
 
 
-def test_stopped_pump_fires_immediately(rig):
+def test_stopped_pump_needs_two_off_samples(rig):
 
     store, mailer, monitor = rig
 
     monitor.observe(telemetry(), opinion("healthy"), NOW)
 
-    raised = monitor.observe(
+    first = monitor.observe(
         telemetry(pump_status="off", discharge_lpm=0.0),
         opinion("off", None, 0.0),
         NOW + timedelta(seconds=5)
     )
 
+    assert first == []
+
+    raised = monitor.observe(
+        telemetry(pump_status="off", discharge_lpm=0.0),
+        opinion("off", None, 0.0),
+        NOW + timedelta(seconds=10)
+    )
+
     assert len(raised) == 1
     assert raised[0]["kind"] == "equipment_stopped"
     assert raised[0]["severity"] == "critical"
+
+
+def test_standby_sensor_fault_stays_silent(rig):
+
+    store, mailer, monitor = rig
+
+    for i in range(4):
+        monitor.observe(
+            telemetry(
+                pump_status="standby",
+                speed_pct=0.0,
+                discharge_lpm=0.0,
+                sensor_status="missing"
+            ),
+            opinion("standby"),
+            NOW + timedelta(seconds=5 * i)
+        )
+
+    assert store.list_alerts() == []
+
+
+def test_a_watch_sample_does_not_shorten_a_clear_run(rig):
+
+    store, mailer, monitor = rig
+
+    at = NOW
+
+    for _ in range(3):
+        monitor.observe(telemetry(), opinion("maintenance", 27.0, 73.0), at)
+        at += timedelta(seconds=5)
+
+    for _ in range(4):
+        monitor.observe(telemetry(), opinion("healthy"), at)
+        at += timedelta(seconds=5)
+
+    for _ in range(2):
+        monitor.observe(telemetry(), opinion("watch", 20.0, 80.0), at)
+        at += timedelta(seconds=5)
+
+    for _ in range(3):
+        monitor.observe(telemetry(), opinion("maintenance", 27.0, 73.0), at)
+        at += timedelta(seconds=5)
+
+    assert len(store.list_alerts()) == 1
 
 
 @pytest.fixture
@@ -274,12 +328,12 @@ def client(tmp_path, monkeypatch):
     store.close()
 
 
-def ingest(client, index, discharge):
+def ingest(client, index, discharge, at=None):
 
     payload = telemetry(
         message_id=f"m-{index}",
         discharge_lpm=discharge,
-        timestamp=datetime.now(timezone.utc)
+        timestamp=at or datetime.now(timezone.utc)
     ).model_dump(mode="json")
 
     response = client.post(
@@ -358,3 +412,138 @@ def test_test_email_reports_unconfigured_smtp(client):
     assert result["state"] == "skipped"
     assert result["error"] == "SMTP not configured"
     assert result["to"] == "ops@example.com"
+
+
+def test_late_packet_does_not_confirm_an_alert(client):
+
+    base = datetime.now(timezone.utc)
+
+    for index in range(1, 4):
+        ingest(client, index, 60.0, base + timedelta(seconds=index))
+
+    for index in range(4, 6):
+        ingest(
+            client,
+            index,
+            100.0,
+            base - timedelta(seconds=index)
+        )
+
+    assert client.get("/api/v1/alerts").json()["alerts"] == []
+
+
+def test_replay_refuses_while_physical_telemetry_is_held(client):
+
+    payload = telemetry(
+        message_id="m-physical",
+        source="physical",
+        timestamp=datetime.now(timezone.utc)
+    ).model_dump(mode="json")
+
+    accepted = client.post(
+        "/api/v1/telemetry",
+        json=payload,
+        headers={"X-Ingest-Key": "test-key"}
+    )
+
+    assert accepted.status_code == 200
+
+    replay = client.post(
+        "/api/v1/demo/replay",
+        params={"scenario": "healthy"}
+    )
+
+    assert replay.status_code == 409
+
+
+def test_admin_key_guards_the_mutating_routes(client, monkeypatch):
+
+    monkeypatch.setattr(main, "ADMIN_KEY", "secret")
+
+    assert client.put(
+        "/api/v1/settings",
+        json={"alert_email": "ops@example.com", "email_enabled": True}
+    ).status_code == 401
+
+    saved = client.put(
+        "/api/v1/settings",
+        json={"alert_email": "ops@example.com", "email_enabled": True},
+        headers={"X-Admin-Key": "secret"}
+    )
+
+    assert saved.status_code == 200
+
+
+def test_settings_reject_a_control_character(client):
+
+    response = client.put(
+        "/api/v1/settings",
+        json={
+            "alert_email": "ops@example.com\nBcc: x@example.com",
+            "email_enabled": True
+        }
+    )
+
+    assert response.status_code == 422
+
+
+def test_queued_alert_is_retried_after_a_restart(tmp_path):
+
+    store = Store(str(tmp_path / "requeue.db"))
+
+    store.set_settings({
+        "alert_email": "ops@example.com",
+        "email_enabled": True
+    })
+
+    store.insert_alert({
+        "id": "al_requeue0001",
+        "asset_id": "PUMP-01",
+        "kind": "equipment_degraded",
+        "severity": "warning",
+        "status": "maintenance",
+        "deficit_pct": 27.0,
+        "expected_flow_lpm": 100.0,
+        "actual_flow_lpm": 73.0,
+        "message": "queued before a restart",
+        "source": "synthetic",
+        "raised_at": NOW.isoformat(),
+        "email_state": "queued",
+        "email_to": "ops@example.com"
+    })
+
+    sent = []
+
+    class Recording(Mailer):
+        def _deliver(self, to, subject, body):
+            sent.append((to, subject))
+
+    Recording(
+        store,
+        Smtp(
+            host="smtp.test",
+            port=25,
+            user="",
+            password="",
+            sender="alerts@test",
+            tls="none"
+        )
+    )
+
+    deadline = time.time() + 3
+
+    while time.time() < deadline and not sent:
+        time.sleep(0.02)
+
+    while time.time() < deadline:
+        if store.get_alert("al_requeue0001")["email"]["state"] == "sent":
+            break
+        time.sleep(0.02)
+
+    assert sent == [
+        ("ops@example.com", "[DrainGuard WARNING] PUMP-01 equipment degraded")
+    ]
+
+    assert store.get_alert("al_requeue0001")["email"]["state"] == "sent"
+
+    store.close()

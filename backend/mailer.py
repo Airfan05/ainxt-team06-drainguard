@@ -1,6 +1,7 @@
 import os
 import queue
 import smtplib
+import ssl
 import threading
 
 from dataclasses import dataclass
@@ -67,6 +68,26 @@ class Mailer:
             daemon=True
         )
         self.worker.start()
+        self.requeue_pending()
+
+    def requeue_pending(self):
+        """Pick up alerts a previous process left queued.
+
+        shortcut: a send that succeeded just before a crash is retried
+        once, so a duplicate mail is possible after a hard kill.
+        """
+
+        if not self.smtp.configured or not self.enabled():
+            return
+
+        for alert in self.store.queued_alerts():
+
+            to = (alert["email"] or {}).get("to") or self.recipient()
+
+            if not to:
+                continue
+
+            self.queue.put((alert["id"], to, alert))
 
     # Delivery
 
@@ -137,12 +158,15 @@ class Mailer:
 
         message.set_content(body)
 
+        context = ssl.create_default_context()
+
         if self.smtp.tls == "ssl":
 
             server = smtplib.SMTP_SSL(
                 self.smtp.host,
                 self.smtp.port,
-                timeout=10
+                timeout=10,
+                context=context
             )
 
         else:
@@ -156,7 +180,7 @@ class Mailer:
         with server:
 
             if self.smtp.tls == "starttls":
-                server.starttls()
+                server.starttls(context=context)
 
             if self.smtp.user:
                 server.login(
@@ -180,17 +204,22 @@ class Mailer:
                     email_body(alert)
                 )
 
-            except Exception as error:
+                state, error = "sent", None
+
+            except Exception as exception:
+
+                state, error = "failed", str(exception)[:300]
+
+            try:
 
                 self.store.set_alert_email(
-                    alert_id, "failed", to, str(error)[:300]
+                    alert_id, state, to, error
                 )
 
-            else:
+            except Exception:
 
-                self.store.set_alert_email(
-                    alert_id, "sent", to, None
-                )
+                # A database hiccup must not stop every later send.
+                continue
 
 
 def email_subject(alert):

@@ -9,7 +9,7 @@ from datetime import datetime, timezone, timedelta
 from threading import RLock
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.alerts import Monitor, PolicyConfig
@@ -22,9 +22,22 @@ from iot_simulator.generate import replay
 
 MODE = os.getenv("DRAINGUARD_MODE", "demo")
 
+ADMIN_KEY = os.getenv("DRAINGUARD_ADMIN_KEY", "")
+
 STALE_SECONDS = int(
     os.getenv("DRAINGUARD_STALE_SECONDS", "30")
 )
+
+
+def require_admin(x_admin_key: str | None = Header(default=None)):
+
+    if ADMIN_KEY and (
+        not x_admin_key
+        or not secrets.compare_digest(ADMIN_KEY, x_admin_key)
+    ):
+        raise HTTPException(
+            401, "Admin key required"
+        )
 
 
 @asynccontextmanager
@@ -44,8 +57,16 @@ async def stale_watchdog():
 
         await asyncio.sleep(5)
 
-        with lock:
-            monitor.check_stale()
+        try:
+            await asyncio.to_thread(stale_tick)
+        except Exception:
+            continue
+
+
+def stale_tick():
+
+    with lock:
+        monitor.check_stale()
 
 
 app = FastAPI(
@@ -155,6 +176,19 @@ def run_demo(
         )
 
     with lock:
+
+        physical = any(
+            row.source == "physical"
+            for rows in history.values()
+            for row in rows
+        )
+
+        if physical:
+            raise HTTPException(
+                409,
+                "Replay refused while physical telemetry is held"
+            )
+
         load_demo(scenario)
 
     return {
@@ -214,7 +248,9 @@ def ingest(
 
         raised = []
 
-        if accepted:
+        # Only judge a sample that moved the head of the history. A late
+        # packet must not re-confirm an opinion it did not produce.
+        if accepted and history[t.asset_id][-1] is t:
 
             result = evaluate(
                 history[t.asset_id],
@@ -251,7 +287,7 @@ def snapshot():
             result = evaluate(rows, model)
 
             stale = (
-                MODE == "gateway"
+                MODE in ("gateway", "live")
                 and (
                     now - rows[-1].timestamp
                 ).total_seconds() > STALE_SECONDS
@@ -332,7 +368,10 @@ def alert_inbox(limit: int = 50):
 
 
 @app.post("/api/v1/alerts/{alert_id}/ack")
-def acknowledge(alert_id: str):
+def acknowledge(
+    alert_id: str,
+    _: None = Depends(require_admin)
+):
 
     row = store.ack_alert(alert_id)
 
@@ -351,21 +390,21 @@ def read_settings():
 
 
 @app.put("/api/v1/settings")
-def write_settings(payload: AlertSettings):
+def write_settings(
+    payload: AlertSettings,
+    _: None = Depends(require_admin)
+):
 
-    store.set_setting(
-        "alert_email", payload.alert_email.strip()
-    )
-
-    store.set_setting(
-        "email_enabled", payload.email_enabled
-    )
+    store.set_settings({
+        "alert_email": payload.alert_email.strip(),
+        "email_enabled": payload.email_enabled
+    })
 
     return settings_payload()
 
 
 @app.post("/api/v1/alerts/test")
-def test_email():
+def test_email(_: None = Depends(require_admin)):
 
     to = mailer.recipient()
 
