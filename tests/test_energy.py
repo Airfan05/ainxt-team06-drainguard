@@ -102,6 +102,33 @@ def test_evaluate_reports_power_excess(baseline):
     assert wasteful["power_excess_pct"] > 40
 
 
+def test_power_excess_uses_a_fixed_baseline(baseline):
+
+    expected = healthy_power(healthy_flow(LEVEL, SPEED, HEAD), HEAD)
+
+    assert 1.6 < expected < 1.85
+    assert abs(baseline.predict_power(row(baseline)) - expected) < 0.15
+
+    data = row(baseline).model_dump(mode="json")
+    data["power_kw"] = 2.4
+
+    result = evaluate([Telemetry(**data)], baseline)
+
+    assert 35 < result["power_excess_pct"] < 45
+
+
+def test_over_delivery_is_not_an_energy_fault(baseline):
+
+    data = row(baseline).model_dump(mode="json")
+    data["discharge_lpm"] = 140.0
+    data["power_kw"] = round(healthy_power(140.0, HEAD), 4)
+
+    result = evaluate([Telemetry(**data)], baseline)
+
+    assert result["status"] == "healthy"
+    assert result["power_excess_pct"] is None
+
+
 def test_sustained_power_excess_fires_once(baseline, rig):
 
     store, mailer, monitor = rig

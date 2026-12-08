@@ -1,5 +1,6 @@
 import os
 import queue
+import re
 import threading
 
 from dataclasses import dataclass
@@ -36,8 +37,9 @@ class Llm:
                 "DRAINGUARD_LLM_MODEL",
                 "deepseek-v4.1-flash-1017"
             ),
-            timeout=float(
-                os.getenv("DRAINGUARD_LLM_TIMEOUT_S", "8")
+            timeout=_number(
+                os.getenv("DRAINGUARD_LLM_TIMEOUT_S"),
+                8.0
             )
         )
 
@@ -102,7 +104,7 @@ class Advisor:
 
         self.store = store
         self.llm = llm
-        self.queue = queue.Queue()
+        self.queue = queue.Queue(maxsize=200)
 
         if llm.configured:
             threading.Thread(
@@ -116,7 +118,11 @@ class Advisor:
         if not self.llm.configured:
             return
 
-        self.queue.put(alert)
+        try:
+            self.queue.put_nowait(alert)
+        except queue.Full:
+            # The note is optional; a backlog must never stall an alert.
+            return
 
     def _drain(self):
 
@@ -163,7 +169,12 @@ def prompt_for(alert):
 
     lines.append(f"Alert text: {alert['message']}")
     lines.append(
-        "These values come from a software simulation, not a real plant."
+        "These values come from "
+        + (
+            "physical plant telemetry."
+            if alert.get("source") == "physical"
+            else "a software simulation."
+        )
     )
     lines.append(
         "Write the operator note for this alert."
@@ -172,11 +183,33 @@ def prompt_for(alert):
     return "\n".join(lines)
 
 
+def _number(value, default):
+
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def clean(text):
 
+    if not text:
+        return None
+
     value = " ".join(str(text).split())
+    value = two_sentences(value)
 
     if len(value) > 320:
         value = value[:317].rstrip() + "..."
+
+    return value or None
+
+
+def two_sentences(value):
+
+    parts = re.split(r"(?<=[.!?])\s+", value, maxsplit=2)
+
+    if len(parts) > 2:
+        return parts[0] + " " + parts[1]
 
     return value

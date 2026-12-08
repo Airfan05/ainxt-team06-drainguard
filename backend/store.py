@@ -75,9 +75,14 @@ class Store:
         }
 
         if "advice" not in columns:
-            self.conn.execute(
-                "ALTER TABLE alerts ADD COLUMN advice TEXT"
-            )
+            try:
+                self.conn.execute(
+                    "ALTER TABLE alerts ADD COLUMN advice TEXT"
+                )
+            except sqlite3.OperationalError as error:
+                # Two processes can pass the check together.
+                if "duplicate column" not in str(error).lower():
+                    raise
 
     def close(self):
 

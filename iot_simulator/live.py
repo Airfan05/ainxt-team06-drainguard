@@ -70,27 +70,26 @@ class PumpSim:
 
             speed = round(rng.uniform(85.0, 100.0), 2)
 
-            if not missing:
+            predicted = healthy_flow(level, speed, head)
 
-                predicted = healthy_flow(level, speed, head)
+            flow = round(
+                max(
+                    0.0,
+                    predicted * (1.0 - self.deficit)
+                    + rng.normalvariate(0.0, 0.5)
+                ),
+                3
+            )
 
-                flow = round(
-                    max(
-                        0.0,
-                        predicted * (1.0 - self.deficit)
-                        + rng.normalvariate(0.0, 0.5)
-                    ),
-                    3
-                )
+            # A dead flow sensor does not stop the motor drawing power.
+            power = round(
+                healthy_power(flow, head)
+                * (1.0 + 0.25 * self.deficit)
+                * (1.0 + phase.fouling),
+                4
+            )
 
-                power = round(
-                    healthy_power(flow, head)
-                    * (1.0 + 0.25 * self.deficit)
-                    * (1.0 + phase.fouling),
-                    4
-                )
-
-                current = round(2.0 * power, 3)
+            current = round(2.0 * power, 3)
 
         return {
             "schema_version": "1.0",
@@ -151,7 +150,7 @@ def build_pumps(
         ]),
         PumpSim("PUMP-02", [
             Phase("running", 16),
-            Phase("running", 4, sensor="missing"),
+            Phase("running", 6, sensor="missing"),
             Phase("running", 10),
             Phase("running", 20, fouling=0.45),
         ]),

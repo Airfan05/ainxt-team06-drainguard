@@ -216,7 +216,7 @@ class Monitor:
 
         excess = result.get("power_excess_pct")
 
-        if result["status"] == "healthy" and excess is not None:
+        if kind is None and excess is not None:
 
             signal["energy_anomaly"] = (
                 "qualify" if excess >= 25
@@ -309,13 +309,16 @@ class Monitor:
 
         stored = self.store.insert_alert(alert)
 
-        if self.advisor:
-
-            self.advisor.enqueue(stored)
-
         if not suppressed:
 
             self.mailer.enqueue(stored)
+
+        if self.advisor:
+
+            try:
+                self.advisor.enqueue(stored)
+            except Exception:
+                pass
 
         return self.store.get_alert(alert["id"])
 

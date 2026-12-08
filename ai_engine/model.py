@@ -159,10 +159,15 @@ def evaluate(history, baseline):
 
     excess = None
 
+    # A pump delivering more than the healthy prediction is not wasting
+    # energy; the comparison only means something at or below prediction.
     if (
         expected_power is not None
         and expected_power > 0
         and t.power_kw is not None
+        and expected is not None
+        and actual is not None
+        and actual <= expected * 1.05
     ):
 
         excess = round(

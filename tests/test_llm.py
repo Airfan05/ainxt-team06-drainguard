@@ -105,6 +105,67 @@ def test_clean_caps_the_length():
     assert len(clean("word " * 200)) <= 320
 
 
+def test_clean_refuses_empty_replies_and_trims_to_two_sentences():
+
+    assert clean(None) is None
+    assert clean("") is None
+    assert clean("One. Two. Three. Four.") == "One. Two."
+
+
+def test_prompt_names_the_data_source():
+
+    physical = alert()
+    physical["source"] = "physical"
+
+    assert "physical plant telemetry" in prompt_for(physical)
+    assert "software simulation" in prompt_for(alert())
+
+
+def test_a_broken_advisor_does_not_block_the_email(tmp_path):
+
+    store = Store(str(tmp_path / "broken.db"))
+
+    class Broken:
+        configured = True
+
+        def enqueue(self, alert):
+            raise RuntimeError("queue is gone")
+
+    sent = []
+
+    class Mailer:
+        def enqueue(self, alert):
+            sent.append(alert["id"])
+
+    monitor = Monitor(
+        store,
+        Mailer(),
+        PolicyConfig(),
+        Broken()
+    )
+
+    opinion = {
+        "status": "maintenance",
+        "deficit_pct": 27.0,
+        "actual_flow_lpm": 73.0,
+        "expected_flow_lpm": 100.0
+    }
+
+    raised = []
+
+    for index in range(3):
+        raised += monitor.observe(
+            telemetry(),
+            opinion,
+            NOW + timedelta(seconds=5 * index)
+        )
+
+    assert len(raised) == 1
+    assert sent == [raised[0]["id"]]
+
+    store.close()
+
+
 def test_prompt_states_the_facts_and_the_caveat():
 
     text = prompt_for(alert())
@@ -154,17 +215,49 @@ def test_a_silent_model_leaves_the_alert_untouched(tmp_path):
 
 
 class Queued:
-    def __init__(self):
+    def __init__(self, store):
+        self.store = store
         self.ids = []
+        self.existed = []
 
     def enqueue(self, alert):
         self.ids.append(alert["id"])
+        self.existed.append(
+            self.store.get_alert(alert["id"]) is not None
+        )
+
+
+def telemetry():
+
+    return Telemetry(
+        message_id="m-1",
+        asset_id="PUMP-01",
+        timestamp=NOW,
+        source="synthetic",
+        pump_status="running",
+        sensor_status="ok",
+        water_level_m=1.0,
+        speed_pct=100.0,
+        static_head_m=3.0,
+        discharge_lpm=73.0,
+        inflow_lpm=55.0,
+        power_kw=1.5,
+        current_a=3.0
+    )
+
+
+OPINION = {
+    "status": "maintenance",
+    "deficit_pct": 27.0,
+    "actual_flow_lpm": 73.0,
+    "expected_flow_lpm": 100.0
+}
 
 
 def test_the_monitor_asks_only_after_the_alert_exists(tmp_path):
 
     store = Store(str(tmp_path / "monitor.db"))
-    advisor = Queued()
+    advisor = Queued(store)
 
     class Mailer:
         def enqueue(self, alert):
@@ -177,42 +270,18 @@ def test_the_monitor_asks_only_after_the_alert_exists(tmp_path):
         advisor
     )
 
-    def telemetry():
-
-        return Telemetry(
-            message_id="m-1",
-            asset_id="PUMP-01",
-            timestamp=NOW,
-            source="synthetic",
-            pump_status="running",
-            sensor_status="ok",
-            water_level_m=1.0,
-            speed_pct=100.0,
-            static_head_m=3.0,
-            discharge_lpm=73.0,
-            inflow_lpm=55.0,
-            power_kw=1.5,
-            current_a=3.0
-        )
-
-    opinion = {
-        "status": "maintenance",
-        "deficit_pct": 27.0,
-        "actual_flow_lpm": 73.0,
-        "expected_flow_lpm": 100.0
-    }
-
     raised = []
 
     for index in range(3):
         raised += monitor.observe(
             telemetry(),
-            opinion,
+            OPINION,
             NOW + timedelta(seconds=5 * index)
         )
 
     assert len(raised) == 1
     assert advisor.ids == [raised[0]["id"]]
+    assert advisor.existed == [True]
     assert store.list_alerts()[0]["advice"] is None
 
     store.close()
