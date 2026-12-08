@@ -37,6 +37,8 @@ venv/
 # Database
 *.sqlite3
 *.db
+*.db-wal
+*.db-shm
 
 # Testing
 coverage/

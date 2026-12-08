@@ -1,30 +1,85 @@
+import asyncio
 import os
 import secrets
 
 from collections import defaultdict
+from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone, timedelta
 from threading import RLock
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.schemas import Telemetry
+from backend.alerts import Monitor, PolicyConfig
+from backend.env import load_env
+from backend.llm import Advisor, Llm
+from backend.mailer import Mailer
+from backend.schemas import AlertSettings, Telemetry
+from backend.store import Store
 from ai_engine.model import Baseline, evaluate
 from iot_simulator.generate import replay
 
 
+load_env()
+
 MODE = os.getenv("DRAINGUARD_MODE", "demo")
+
+ADMIN_KEY = os.getenv("DRAINGUARD_ADMIN_KEY", "")
 
 STALE_SECONDS = int(
     os.getenv("DRAINGUARD_STALE_SECONDS", "30")
 )
 
+
+def require_admin(x_admin_key: str | None = Header(default=None)):
+
+    if ADMIN_KEY and (
+        not x_admin_key
+        or not secrets.compare_digest(ADMIN_KEY, x_admin_key)
+    ):
+        raise HTTPException(
+            401, "Admin key required"
+        )
+
+
+@asynccontextmanager
+async def lifespan(app):
+
+    task = asyncio.create_task(stale_watchdog())
+
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+async def stale_watchdog():
+
+    while True:
+
+        await asyncio.sleep(5)
+
+        try:
+            await asyncio.to_thread(stale_tick)
+        except Exception:
+            continue
+
+
+def stale_tick():
+
+    with lock:
+        monitor.check_stale()
+
+
 app = FastAPI(
     title="DrainGuard API",
     version="0.1.0",
-    description="Predictive Drainage Intelligence"
+    description="Predictive Drainage Intelligence",
+    lifespan=lifespan
 )
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,6 +92,23 @@ app.add_middleware(
 )
 
 model = Baseline()
+
+store = Store(
+    os.getenv("DRAINGUARD_DB", "data/drainguard.db")
+)
+
+mailer = Mailer(store)
+
+llm = Llm.from_env()
+
+advisor = Advisor(store, llm)
+
+monitor = Monitor(
+    store,
+    mailer,
+    PolicyConfig.from_env(),
+    advisor
+)
 
 history = defaultdict(list)
 received = {}
@@ -90,7 +162,12 @@ def health():
         "mode": MODE,
         "model_version": "synthetic-rf-v1",
         "synthetic_holdout_mae_lpm":
-            model.synthetic_mae_lpm
+            model.synthetic_mae_lpm,
+        "synthetic_power_mae_kw":
+            model.synthetic_power_mae_kw,
+        "advisor_model": (
+            llm.model if llm.configured else None
+        )
     }
 
 
@@ -106,13 +183,26 @@ def run_demo(
     ] = "deterioration"
 ):
 
-    if MODE != "demo":
+    if MODE not in ("demo", "live"):
         raise HTTPException(
             403,
             "Replay disabled outside demo mode"
         )
 
     with lock:
+
+        physical = any(
+            row.source == "physical"
+            for rows in history.values()
+            for row in rows
+        )
+
+        if physical:
+            raise HTTPException(
+                409,
+                "Replay refused while physical telemetry is held"
+            )
+
         load_demo(scenario)
 
     return {
@@ -127,7 +217,7 @@ def ingest(
     x_ingest_key: str | None = Header(default=None)
 ):
 
-    if MODE != "gateway":
+    if MODE not in ("gateway", "live"):
         raise HTTPException(
             403,
             "Live ingestion disabled in demo mode"
@@ -170,10 +260,27 @@ def ingest(
 
         accepted = add(t)
 
+        raised = []
+
+        # Only judge a sample that moved the head of the history. A late
+        # packet must not re-confirm an opinion it did not produce.
+        if accepted and history[t.asset_id][-1] is t:
+
+            result = evaluate(
+                history[t.asset_id],
+                model
+            )
+
+            raised = [
+                alert["id"]
+                for alert in monitor.observe(t, result)
+            ]
+
     return {
         "accepted": accepted,
         "duplicate": not accepted,
-        "message_id": t.message_id
+        "message_id": t.message_id,
+        "alerts": raised
     }
 
 
@@ -194,7 +301,7 @@ def snapshot():
             result = evaluate(rows, model)
 
             stale = (
-                MODE == "gateway"
+                MODE in ("gateway", "live")
                 and (
                     now - rows[-1].timestamp
                 ).total_seconds() > STALE_SECONDS
@@ -257,3 +364,93 @@ def asset_history(asset_id: str):
             }
             for t in history[asset_id]
         ]
+
+
+@app.get("/api/v1/alerts")
+def alert_inbox(limit: int = 50):
+
+    if not 1 <= limit <= 200:
+        raise HTTPException(
+            422, "limit must be between 1 and 200"
+        )
+
+    return {
+        "alerts": store.list_alerts(limit),
+        "unread": store.unread_count(),
+        "policy": asdict(monitor.config)
+    }
+
+
+@app.post("/api/v1/alerts/{alert_id}/ack")
+def acknowledge(
+    alert_id: str,
+    _: None = Depends(require_admin)
+):
+
+    row = store.ack_alert(alert_id)
+
+    if row is None:
+        raise HTTPException(
+            404, "Alert not found"
+        )
+
+    return row
+
+
+@app.get("/api/v1/settings")
+def read_settings():
+
+    return settings_payload()
+
+
+@app.put("/api/v1/settings")
+def write_settings(
+    payload: AlertSettings,
+    _: None = Depends(require_admin)
+):
+
+    store.set_settings({
+        "alert_email": payload.alert_email.strip(),
+        "email_enabled": payload.email_enabled
+    })
+
+    return settings_payload()
+
+
+@app.post("/api/v1/alerts/test")
+def test_email(_: None = Depends(require_admin)):
+
+    to = mailer.recipient()
+
+    if not to:
+        return {
+            "state": "skipped",
+            "to": None,
+            "error": "no recipient configured"
+        }
+
+    state, error = mailer.send_now(
+        to,
+        "[DrainGuard] Test alert",
+        "DrainGuard test message. "
+        "Alert delivery is configured.\n"
+    )
+
+    return {
+        "state": state,
+        "to": to,
+        "error": error
+    }
+
+
+def settings_payload():
+
+    return {
+        "alert_email": store.get_setting(
+            "alert_email", ""
+        ),
+        "email_enabled": store.get_setting(
+            "email_enabled", True
+        ),
+        "smtp_configured": mailer.smtp.configured
+    }

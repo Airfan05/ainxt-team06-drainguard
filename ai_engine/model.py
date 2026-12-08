@@ -1,7 +1,7 @@
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error
 
-from iot_simulator.generate import training_data
+from iot_simulator.generate import power_targets, training_data
 
 
 class Baseline:
@@ -19,6 +19,15 @@ class Baseline:
 
         self.model.fit(X, y)
 
+        self.power_model = RandomForestRegressor(
+            n_estimators=80,
+            min_samples_leaf=3,
+            random_state=42,
+            n_jobs=1
+        )
+
+        self.power_model.fit(X, power_targets(X))
+
         X_test, y_test = training_data(
             seed=77,
             n=300
@@ -31,6 +40,18 @@ class Baseline:
                 mean_absolute_error(
                     y_test,
                     predictions
+                )
+            ),
+            3
+        )
+
+        power_predictions = self.power_model.predict(X_test)
+
+        self.synthetic_power_mae_kw = round(
+            float(
+                mean_absolute_error(
+                    power_targets(X_test, seed=78),
+                    power_predictions
                 )
             ),
             3
@@ -66,6 +87,36 @@ class Baseline:
             3
         )
 
+    def predict_power(self, t):
+
+        if (
+            t.sensor_status != "ok"
+            or t.pump_status != "running"
+        ):
+            return None
+
+        x = (
+            t.water_level_m,
+            t.speed_pct,
+            t.static_head_m
+        )
+
+        if any(v is None for v in x):
+            return None
+
+        # Same domain the power model was trained on.
+        if not (
+            0.5 <= x[0] <= 1.5
+            and 70 <= x[1] <= 100
+            and 2 <= x[2] <= 4
+        ):
+            return None
+
+        return round(
+            float(self.power_model.predict([x])[0]),
+            3
+        )
+
 
 def evaluate(history, baseline):
 
@@ -73,6 +124,8 @@ def evaluate(history, baseline):
 
     expected = baseline.predict(t)
     actual = t.discharge_lpm
+
+    expected_power = baseline.predict_power(t)
 
     deficit = None
 
@@ -102,6 +155,28 @@ def evaluate(history, baseline):
         intensity = round(
             t.power_kw * 1000 / (60 * actual),
             4
+        )
+
+    excess = None
+
+    # A pump delivering more than the healthy prediction is not wasting
+    # energy; the comparison only means something at or below prediction.
+    if (
+        expected_power is not None
+        and expected_power > 0
+        and t.power_kw is not None
+        and expected is not None
+        and actual is not None
+        and actual <= expected * 1.05
+    ):
+
+        excess = round(
+            max(
+                -100,
+                (t.power_kw - expected_power)
+                / expected_power * 100
+            ),
+            2
         )
 
     consecutive = 0
@@ -200,6 +275,8 @@ def evaluate(history, baseline):
         "actual_flow_lpm": actual,
         "deficit_pct": deficit,
         "energy_wh_per_l": intensity,
+        "expected_power_kw": expected_power,
+        "power_excess_pct": excess,
         "consecutive_deficit_samples": consecutive,
         "status": status,
         "recommendation": action,
