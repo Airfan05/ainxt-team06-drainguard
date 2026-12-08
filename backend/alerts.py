@@ -78,6 +78,13 @@ class Monitor:
         qualifying = self.qualify(telemetry, result, state)
         alerts = []
 
+        if (
+            state.get("kinds", {})
+            .get("telemetry_stale", {})
+            .get("state") == "firing"
+        ):
+            advance(state, "telemetry_stale", False, now, 1, 1)
+
         for kind in KINDS:
 
             if kind == "telemetry_stale":

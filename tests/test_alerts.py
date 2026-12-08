@@ -206,6 +206,23 @@ def test_stale_fires_once(rig):
     assert monitor.check_stale(NOW + timedelta(seconds=120)) == []
 
 
+def test_stale_rearms_after_the_feed_returns(rig):
+
+    store, mailer, monitor = rig
+
+    monitor.observe(telemetry(), opinion("healthy"), NOW)
+
+    assert len(monitor.check_stale(NOW + timedelta(seconds=60))) == 1
+
+    monitor.observe(
+        telemetry(),
+        opinion("healthy"),
+        NOW + timedelta(seconds=61)
+    )
+
+    assert len(monitor.check_stale(NOW + timedelta(seconds=120))) == 1
+
+
 def test_stopped_pump_fires_immediately(rig):
 
     store, mailer, monitor = rig
