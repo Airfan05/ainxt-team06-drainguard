@@ -1827,3 +1827,84 @@ h1:focus {
   letter-spacing: .06em;
   text-transform: uppercase;
 }
+
+/* Assistant ----------------------------------------------------------- */
+.card.c-assistant {
+  grid-column: span 12;
+}
+
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 6px 0 12px;
+  max-height: 340px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.chat-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.chat-turn {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.55;
+  max-width: 88%;
+}
+
+.chat-you {
+  align-self: flex-end;
+  background: var(--accent-soft);
+  border-color: rgb(255 122 26 / .32);
+  max-width: 80%;
+}
+
+.chat-who {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted);
+  font: 600 11px/1.6 var(--font-ui);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.chat-error {
+  margin: 0 0 10px;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.chat-form {
+  display: flex;
+  gap: 10px;
+}
+
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--control-border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 400 13.5px/1.4 var(--font-ui);
+}
+
+.chat-input::placeholder {
+  color: var(--muted);
+}
+
+.chat-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

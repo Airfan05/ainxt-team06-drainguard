@@ -62,6 +62,7 @@ type View =
   | "flow"
   | "energy"
   | "replay"
+  | "assistant"
   | "settings";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -70,6 +71,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "flow", label: "Flow trend" },
   { id: "energy", label: "Energy" },
   { id: "replay", label: "Replay story" },
+  { id: "assistant", label: "Assistant" },
   { id: "settings", label: "Settings" }
 ];
 
@@ -341,6 +343,62 @@ export default function Page() {
 
   const [adviceByAsset, setAdviceByAsset] =
     useState<Record<string, string>>({});
+
+  const [chatTurns, setChatTurns] = useState<
+    { role: "you" | "assistant"; text: string }[]
+  >([]);
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] =
+    useState<string | null>(null);
+
+  async function askAssistant(event?: React.FormEvent) {
+    event?.preventDefault();
+
+    const question = chatDraft.trim();
+
+    if (!question || chatBusy) return;
+
+    setChatDraft("");
+    setChatError(null);
+    setChatTurns(previous => [
+      ...previous,
+      { role: "you", text: question }
+    ]);
+    setChatBusy(true);
+
+    try {
+      const response = await fetch(`${API}/api/v1/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: question })
+      });
+
+      const body = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        const detail =
+          body && body.detail
+            ? String(body.detail)
+            : `Assistant ${response.status}`;
+        throw Error(detail);
+      }
+
+      setChatTurns(previous => [
+        ...previous,
+        {
+          role: "assistant",
+          text: String(body?.reply ?? "")
+        }
+      ]);
+    } catch (error) {
+      setChatError(
+        error instanceof Error ? error.message : String(error)
+      );
+    } finally {
+      setChatBusy(false);
+    }
+  }
 
   const [rows, setRows] =
     useState<Point[]>([]);
@@ -854,6 +912,10 @@ export default function Page() {
       title: "Replay story",
       sub: "Synthetic scenario replay · demo mode"
     },
+    assistant: {
+      title: "Assistant",
+      sub: "Ask about the live dashboard state"
+    },
     settings: {
       title: "Settings",
       sub: "Appearance, polling and scenario controls"
@@ -881,6 +943,7 @@ export default function Page() {
       view === "assets" ||
       view === "energy",
     remote: view === "overview",
+    assistant: view === "assistant",
     settings: view === "settings"
   };
 
@@ -1719,6 +1782,85 @@ export default function Page() {
                 performance is represented here.
               </p>
             </section>
+            )}
+
+            {show.assistant && (
+              <section
+                className="card c-assistant"
+                style={{ "--i": 6 } as CSSProperties}
+                aria-labelledby="assistant-title"
+              >
+                <div className="section-head">
+                  <h2 id="assistant-title">Assistant</h2>
+                  <span className="chip">live state</span>
+                </div>
+
+                <div className="chat-log" role="log" aria-live="polite">
+                  {chatTurns.length === 0 && !chatBusy && (
+                    <p className="chat-empty">
+                      Ask about the pumps on screen: which to fix
+                      first, why a deficit is climbing, or what the
+                      last alert means.
+                    </p>
+                  )}
+
+                  {chatTurns.map((turn, index) => (
+                    <p
+                      key={index}
+                      className={`chat-turn chat-${turn.role}`}
+                    >
+                      <span className="chat-who">
+                        {turn.role === "you" ? "You" : "Assistant"}
+                      </span>
+                      {turn.text}
+                    </p>
+                  ))}
+
+                  {chatBusy && (
+                    <p className="chat-turn chat-assistant">
+                      <span className="chat-who">Assistant</span>
+                      Thinking...
+                    </p>
+                  )}
+                </div>
+
+                {chatError && (
+                  <p className="chat-error" role="alert">
+                    {chatError}
+                  </p>
+                )}
+
+                <form className="chat-form" onSubmit={askAssistant}>
+                  <label className="sr-only" htmlFor="chat-input">
+                    Question for the assistant
+                  </label>
+                  <input
+                    id="chat-input"
+                    className="chat-input"
+                    value={chatDraft}
+                    onChange={event =>
+                      setChatDraft(event.target.value)
+                    }
+                    placeholder="Ask about the live state..."
+                    maxLength={2000}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={chatBusy || !chatDraft.trim()}
+                  >
+                    Send
+                  </button>
+                </form>
+
+                <p className="card-note">
+                  Answers are written by the model from the current
+                  snapshot and alerts. Advisory only: it cannot
+                  command a pump, and it is off when the server has
+                  no model key.
+                </p>
+              </section>
             )}
 
             {show.settings && (
