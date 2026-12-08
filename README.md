@@ -148,10 +148,16 @@ DRAINGUARD_INGEST_KEY=dev-key python -m iot_simulator.live --interval 5
 ```
 
 PUMP-01 begins wearing at a random point in the first minute, loses about
-1.2 percent of predicted flow per sample, and reaches a confirmed alert after
-roughly a minute of sustained deficit. PUMP-02 is a healthy control. PUMP-03 is
-on standby. `--seed 7 --onset 5` makes a run reproducible; `--ticks 40` stops
-it.
+1.2 percent of predicted flow per sample, reaches a confirmed alert after
+roughly a minute of sustained deficit, recovers, then fails outright. PUMP-02
+runs healthy, loses its sensor for four samples, then shows a fouling episode
+at healthy flow. PUMP-03 cycles standby, running, then off. A storm window every
+five minutes lifts inflow above pump capacity and raises the water level.
+
+Every alert kind therefore appears in one run of about 90 samples: degraded,
+failed, stopped, sensor fault and energy anomaly, plus a storm that correctly
+raises none. `--seed 7 --onset 1 --ticks 90` is the demonstration run;
+`--interval 5` is the calibrated cadence and `--interval 1` compresses it.
 
 The recipient and the email enable switch live in the dashboard under
 Settings. SMTP credentials stay in the server environment and are never stored
@@ -199,6 +205,9 @@ Create one at `https://myaccount.google.com/apppasswords`.
 | `DRAINGUARD_SMTP_TLS` | auto | `ssl`, `starttls` or `none` |
 | `DRAINGUARD_ALERT_TO` | none | Fallback recipient when the dashboard has none |
 | `DRAINGUARD_ADMIN_KEY` | none | When set, acknowledge, test-send and settings require the `X-Admin-Key` header |
+| `DRAINGUARD_LLM_BASE_URL` | `https://api.experientiallabs.ai/v1` | OpenAI-compatible endpoint |
+| `DRAINGUARD_LLM_MODEL` | `deepseek-v4.1-flash-1017` | Model that writes the operator note |
+| `DRAINGUARD_LLM_API_KEY` | none | Empty means no note and no model call |
 
 ### What counts as a genuine alert
 
@@ -210,6 +219,18 @@ repeat. Three conditions never alert, because the model has no basis to judge
 them: an operating point outside the training domain, a pump on standby, and
 inflow that exceeds pump capacity. A stale feed raises one inbox alert and no
 email, because the dashboard going quiet is itself the signal.
+
+### What the language model does
+
+The two scikit-learn models judge flow and power. The policy decides whether
+that judgement becomes an alert. Only after the alert row exists does the
+language model run, to write one operator note of at most two sentences, which
+appears under the alert in the inbox.
+
+It cannot raise an alert, suppress one, change a severity or alter a number.
+If it is slow, unconfigured or down, the alert and its email still go out with
+the rule-based text. The note is stored in the alert row, so the dashboard
+shows it as soon as it arrives.
 
 ## Demonstration Scenarios
 

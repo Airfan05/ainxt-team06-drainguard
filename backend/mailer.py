@@ -16,6 +16,7 @@ KIND_LABELS = {
     "equipment_failed": "equipment failure",
     "equipment_stopped": "pump stopped",
     "sensor_fault": "sensor fault",
+    "energy_anomaly": "energy anomaly",
     "telemetry_stale": "telemetry stale"
 }
 

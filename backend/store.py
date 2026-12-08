@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     acked_at TEXT,
     email_state TEXT NOT NULL,
     email_to TEXT,
-    email_error TEXT
+    email_error TEXT,
+    advice TEXT
 );
 CREATE INDEX IF NOT EXISTS alerts_raised
     ON alerts (raised_at DESC);
@@ -61,7 +62,22 @@ class Store:
         with self.lock:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.executescript(SCHEMA)
+            self.migrate()
             self.conn.commit()
+
+    def migrate(self):
+
+        columns = {
+            row["name"]
+            for row in self.conn.execute(
+                "PRAGMA table_info(alerts)"
+            )
+        }
+
+        if "advice" not in columns:
+            self.conn.execute(
+                "ALTER TABLE alerts ADD COLUMN advice TEXT"
+            )
 
     def close(self):
 
@@ -198,6 +214,17 @@ class Store:
 
             self.conn.commit()
 
+    def set_alert_advice(self, alert_id, advice):
+
+        with self.lock:
+
+            self.conn.execute(
+                "UPDATE alerts SET advice = ? WHERE id = ?",
+                (advice, alert_id)
+            )
+
+            self.conn.commit()
+
     # Monitor state
 
     def load_state(self, asset_id):
@@ -283,6 +310,7 @@ def to_alert(row):
         "source": row["source"],
         "raised_at": row["raised_at"],
         "acked_at": row["acked_at"],
+        "advice": row["advice"],
         "email": {
             "state": row["email_state"],
             "to": row["email_to"],

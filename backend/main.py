@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.alerts import Monitor, PolicyConfig
 from backend.env import load_env
+from backend.llm import Advisor, Llm
 from backend.mailer import Mailer
 from backend.schemas import AlertSettings, Telemetry
 from backend.store import Store
@@ -98,10 +99,15 @@ store = Store(
 
 mailer = Mailer(store)
 
+llm = Llm.from_env()
+
+advisor = Advisor(store, llm)
+
 monitor = Monitor(
     store,
     mailer,
-    PolicyConfig.from_env()
+    PolicyConfig.from_env(),
+    advisor
 )
 
 history = defaultdict(list)
@@ -156,7 +162,12 @@ def health():
         "mode": MODE,
         "model_version": "synthetic-rf-v1",
         "synthetic_holdout_mae_lpm":
-            model.synthetic_mae_lpm
+            model.synthetic_mae_lpm,
+        "synthetic_power_mae_kw":
+            model.synthetic_power_mae_kw,
+        "advisor_model": (
+            llm.model if llm.configured else None
+        )
     }
 
 

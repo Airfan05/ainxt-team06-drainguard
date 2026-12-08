@@ -12,55 +12,85 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
-from iot_simulator.generate import healthy_flow
+from iot_simulator.generate import healthy_flow, healthy_power
 
 from backend.env import load_env
 
 
 DEFAULT_URL = "http://localhost:8001"
 
-WEAR_PER_TICK = 0.012
-SENSOR_DROPOUT = 0.02
+STORM_START = 40
+STORM_PERIOD = 60
+STORM_TICKS = 8
+
+
+@dataclass
+class Phase:
+    mode: str
+    ticks: int
+    wear: float = 0.0
+    sensor: str = "ok"
+    fouling: float = 0.0
 
 
 @dataclass
 class PumpSim:
     asset_id: str
-    mode: str
-    onset_tick: int | None = None
+    phases: list[Phase]
+    index: int = 0
     deficit: float = 0.0
+    elapsed: int = 0
 
     def sample(self, rng: random.Random, tick: int) -> dict:
 
-        if self.onset_tick is not None and tick >= self.onset_tick:
-            self.deficit = min(1.0, self.deficit + WEAR_PER_TICK)
+        phase = self.phases[self.index]
 
-        level = round(rng.uniform(0.7, 1.3), 3)
+        if self.elapsed >= phase.ticks:
+            self.index = (self.index + 1) % len(self.phases)
+            self.elapsed = 0
+            phase = self.phases[self.index]
+
+            # A phase without wear is healthy, recovered or stopped.
+            if phase.wear == 0:
+                self.deficit = 0.0
+
+        self.elapsed += 1
+        self.deficit = min(1.0, self.deficit + phase.wear)
+
+        level, inflow = conditions(rng, tick)
         head = round(rng.uniform(2.4, 3.6), 3)
-        inflow = round(rng.uniform(50.0, 60.0), 2)
 
         speed = 0.0
         flow = 0.0
         power = 0.0
         current = 0.0
-        missing = False
+        missing = phase.sensor == "missing"
 
-        if self.mode == "running":
+        if phase.mode == "running":
 
             speed = round(rng.uniform(85.0, 100.0), 2)
 
-            predicted = healthy_flow(level, speed, head)
+            if not missing:
 
-            delta = rng.normalvariate(0.0, 0.5)
-            missing = rng.random() < SENSOR_DROPOUT
+                predicted = healthy_flow(level, speed, head)
 
-            flow = round(
-                max(0.0, predicted * (1.0 - self.deficit) + delta),
-                3
-            )
+                flow = round(
+                    max(
+                        0.0,
+                        predicted * (1.0 - self.deficit)
+                        + rng.normalvariate(0.0, 0.5)
+                    ),
+                    3
+                )
 
-            power = round(1.5 + 0.4 * self.deficit, 4)
-            current = round(3.0 + 0.6 * self.deficit, 3)
+                power = round(
+                    healthy_power(flow, head)
+                    * (1.0 + 0.25 * self.deficit)
+                    * (1.0 + phase.fouling),
+                    4
+                )
+
+                current = round(2.0 * power, 3)
 
         return {
             "schema_version": "1.0",
@@ -68,7 +98,7 @@ class PumpSim:
             "asset_id": self.asset_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "source": "synthetic",
-            "pump_status": self.mode,
+            "pump_status": phase.mode,
             "sensor_status": "missing" if missing else "ok",
             "water_level_m": level,
             "speed_pct": speed,
@@ -78,6 +108,23 @@ class PumpSim:
             "power_kw": power,
             "current_a": current,
         }
+
+
+def conditions(rng: random.Random, tick: int) -> tuple[float, float]:
+
+    if (
+        tick >= STORM_START
+        and (tick - STORM_START) % STORM_PERIOD < STORM_TICKS
+    ):
+        return (
+            round(rng.uniform(1.30, 1.45), 3),
+            round(rng.uniform(140.0, 150.0), 2)
+        )
+
+    return (
+        round(rng.uniform(0.7, 1.3), 3),
+        round(rng.uniform(50.0, 60.0), 2)
+    )
 
 
 def build_pumps(
@@ -92,14 +139,27 @@ def build_pumps(
     if onset is None:
         onset = rng.uniform(20.0, 60.0)
 
+    healthy = max(1, round(onset / interval))
+
     return [
-        PumpSim(
-            "PUMP-01",
-            "running",
-            onset_tick=max(1, round(onset / interval))
-        ),
-        PumpSim("PUMP-02", "running"),
-        PumpSim("PUMP-03", "standby"),
+        PumpSim("PUMP-01", [
+            Phase("running", healthy),
+            Phase("running", 26, wear=0.012),
+            Phase("running", 10),
+            Phase("running", 30, wear=0.012),
+            Phase("running", 6, wear=0.75),
+        ]),
+        PumpSim("PUMP-02", [
+            Phase("running", 16),
+            Phase("running", 4, sensor="missing"),
+            Phase("running", 10),
+            Phase("running", 20, fouling=0.45),
+        ]),
+        PumpSim("PUMP-03", [
+            Phase("standby", 10),
+            Phase("running", 18),
+            Phase("off", 6),
+        ]),
     ]
 
 
@@ -230,7 +290,10 @@ def main() -> int:
         "--onset",
         type=float,
         default=None,
-        help="seconds before PUMP-01 starts wearing (default: random 20-60)"
+        help=(
+            "seconds before PUMP-01 starts wearing, replacing its first "
+            "healthy phase (default: random 20-60)"
+        )
     )
 
     args = parser.parse_args()

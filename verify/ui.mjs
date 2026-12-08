@@ -168,7 +168,7 @@ try {
   check("row names the machine", /PUMP-0\d/.test(firstRow ?? ""), String(firstRow));
   check(
     "row names the condition",
-    /equipment degraded|equipment failure|sensor fault|pump stopped/i.test(firstRow ?? ""),
+    /equipment degraded|equipment failure|sensor fault|pump stopped|energy anomaly/i.test(firstRow ?? ""),
     String(firstRow)
   );
   check(
@@ -254,7 +254,13 @@ try {
     return notes.some(n => /SMTP is not configured/.test(n));
   })()`);
 
-  check("unconfigured SMTP is stated plainly", smtpNote === true, String(smtpNote));
+  const settings = await fetch(`${APP}/api/v1/settings`).then(r => r.json());
+
+  check(
+    "the SMTP note matches the server state",
+    smtpNote === !settings.smtp_configured,
+    `note=${smtpNote} configured=${settings.smtp_configured}`
+  );
 } finally {
   page?.close();
   child.kill();

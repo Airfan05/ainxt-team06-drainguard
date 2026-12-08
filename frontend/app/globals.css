@@ -1228,6 +1228,15 @@ svg {
   line-height: 1.5;
 }
 
+.alert-advice {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
 .alert-foot {
   display: flex;
   flex-wrap: wrap;

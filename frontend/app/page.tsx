@@ -52,6 +52,7 @@ type Alert = {
   severity: string;
   deficit_pct: number | null;
   message: string;
+  advice: string | null;
   raised_at: string;
   acked_at: string | null;
   email: AlertEmail | null;
@@ -2101,6 +2102,12 @@ export default function Page() {
                       <p className="alert-message">
                         {a.message}
                       </p>
+
+                      {a.advice && (
+                        <p className="alert-advice">
+                          {a.advice}
+                        </p>
+                      )}
 
                       <div className="alert-foot">
                         <span className="alert-email">

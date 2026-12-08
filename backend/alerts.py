@@ -12,7 +12,8 @@ KINDS = (
     "equipment_failed",
     "equipment_stopped",
     "sensor_fault",
-    "telemetry_stale"
+    "telemetry_stale",
+    "energy_anomaly"
 )
 
 SEVERITY = {
@@ -20,7 +21,8 @@ SEVERITY = {
     "equipment_failed": "critical",
     "equipment_stopped": "critical",
     "sensor_fault": "warning",
-    "telemetry_stale": "warning"
+    "telemetry_stale": "warning",
+    "energy_anomaly": "warning"
 }
 
 
@@ -57,11 +59,12 @@ class PolicyConfig:
 class Monitor:
     """Turns per-sample opinions into confirmed, deduplicated alerts."""
 
-    def __init__(self, store: Store, mailer, config=None):
+    def __init__(self, store: Store, mailer, config=None, advisor=None):
 
         self.store = store
         self.mailer = mailer
         self.config = config or PolicyConfig()
+        self.advisor = advisor
         self.seen = {}
         self.seeded = False
 
@@ -211,6 +214,16 @@ class Monitor:
         if kind:
             signal[kind] = level
 
+        excess = result.get("power_excess_pct")
+
+        if result["status"] == "healthy" and excess is not None:
+
+            signal["energy_anomaly"] = (
+                "qualify" if excess >= 25
+                else "abnormal" if excess >= 10
+                else "normal"
+            )
+
         return signal
 
     def equipment_level(self, result):
@@ -295,6 +308,10 @@ class Monitor:
         }
 
         stored = self.store.insert_alert(alert)
+
+        if self.advisor:
+
+            self.advisor.enqueue(stored)
 
         if not suppressed:
 
@@ -409,6 +426,20 @@ def message_for(asset, kind, result, gap=None):
         return (
             f"{asset} sensor is not reporting a usable "
             f"reading. Equipment condition cannot be judged."
+        )
+
+    if kind == "energy_anomaly":
+
+        expected_power = result.get("expected_power_kw")
+        excess = result.get("power_excess_pct")
+
+        actual_power = expected_power * (1 + excess / 100)
+
+        return (
+            f"{asset} draws {actual_power:.2f} kW against "
+            f"{expected_power:.2f} kW predicted for this "
+            f"operating point, a {excess:.0f}% excess at "
+            f"healthy flow."
         )
 
     return (

@@ -28,6 +28,32 @@ def healthy_flow(level, speed, head):
     )
 
 
+POWER_PER_LPM_M = 0.0057
+
+
+def healthy_power(flow_lpm, head_m, efficiency=1.0):
+
+    # Illustrative synthetic model.
+    # Nominal 88 lpm at 3 m head draws about 1.5 kW.
+
+    return max(
+        0.0,
+        POWER_PER_LPM_M * flow_lpm * head_m / efficiency
+    )
+
+
+def power_targets(X, seed=42, sigma=0.02):
+
+    rng = np.random.default_rng(seed)
+
+    values = np.array([
+        healthy_power(healthy_flow(*row), row[2])
+        for row in X
+    ])
+
+    return values + rng.normal(0, sigma, len(values))
+
+
 def training_data(seed=42, n=1200):
 
     rng = np.random.default_rng(seed)
