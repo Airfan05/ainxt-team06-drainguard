@@ -137,8 +137,20 @@ def test_smtp_uses_xoauth2_instead_of_login(tmp_path, monkeypatch):
     store.close()
 
 
-def test_a_failed_token_refresh_surfaces_as_a_send_failure(tmp_path):
+def test_login_refusal_explains_itself():
 
+    assert "App Password" in mailer.describe(
+        smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+    )
+
+    assert "oauth2" in mailer.describe(
+        smtplib.SMTPAuthenticationError(535, b"nope")
+    )
+
+    assert mailer.describe(ValueError("boom")) == "boom"
+
+
+def test_a_failed_token_refresh_surfaces_as_a_send_failure(tmp_path):
     store = Store(str(tmp_path / "bad.db"))
 
     client = Mailer(
