@@ -35,8 +35,9 @@ def main():
         "discharge_lpm": 95,
         "inflow_lpm": 55,
 
-        "power_kw": 1.5,
-        "current_a": 3.0
+        # same pump as the simulator: 0.2 kW at 230 V, pf 0.8
+        "power_kw": 0.2,
+        "current_a": 1.09
     }
 
     request = urllib.request.Request(

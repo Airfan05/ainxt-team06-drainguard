@@ -286,6 +286,22 @@ Guardrails, in the order they apply:
 5. Sensor malfunction
 6. Post-maintenance recovery
 
+## Simulated Equipment Assumptions
+
+Illustrative values, not a manufacturer datasheet:
+
+- Small basement sump pump moving about 100 L/min
+  against about 3 m of head (about 49 W of hydraulic power)
+- About 25% wire-to-water efficiency, so about 0.20 kW
+  electrical input on a 230 V single-phase supply
+  (about 1.1 A at power factor 0.80)
+- Healthy energy intensity about 0.033 Wh/L; a worn pump
+  (about 37% less flow) rises to about 0.057 Wh/L
+- Motor current follows power, and a worn pump draws
+  slightly more current (bearing/seal friction)
+- Sump water level rises when inflow exceeds what the
+  pump removes; storm inflow reaches every running pump
+
 ## Prototype Limitations
 
 The initial ML model uses synthetic training data.
