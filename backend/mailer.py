@@ -90,6 +90,23 @@ def oauth_string(user, token):
     return f"user={user}\x01auth=Bearer {token}\x01\x01"
 
 
+def describe(error):
+
+    if isinstance(error, smtplib.SMTPAuthenticationError):
+        return (
+            "SMTP login was refused. Use an App Password, "
+            "or set DRAINGUARD_SMTP_AUTH=oauth2."
+        )
+
+    if isinstance(error, smtplib.SMTPServerDisconnected):
+        return (
+            "The mail server closed the connection during login. "
+            "Gmail does this when the password is not an App Password."
+        )
+
+    return str(error)[:300]
+
+
 class Mailer:
 
     def __init__(self, store: Store, smtp: Smtp | None = None, transport=None):
@@ -180,7 +197,7 @@ class Mailer:
         try:
             self._deliver(to, subject, body)
         except Exception as error:
-            return "failed", str(error)[:300]
+            return "failed", describe(error)
 
         return "sent", None
 
@@ -298,7 +315,7 @@ class Mailer:
 
             except Exception as exception:
 
-                state, error = "failed", str(exception)[:300]
+                state, error = "failed", describe(exception)
 
             try:
 
