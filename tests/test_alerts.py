@@ -45,8 +45,8 @@ def telemetry(asset="PUMP-01", **overrides):
         "static_head_m": 3.0,
         "discharge_lpm": 100.0,
         "inflow_lpm": 55.0,
-        "power_kw": 1.5,
-        "current_a": 3.0
+        "power_kw": 0.2,
+        "current_a": 1.09
     }
 
     payload.update(overrides)

@@ -88,7 +88,7 @@ def test_power_prediction_matches_the_healthy_curve(baseline):
 
     assert abs(
         baseline.predict_power(row(baseline)) - expected
-    ) < 0.15
+    ) < 0.05
 
 
 def test_evaluate_reports_power_excess(baseline):
@@ -106,11 +106,12 @@ def test_power_excess_uses_a_fixed_baseline(baseline):
 
     expected = healthy_power(healthy_flow(LEVEL, SPEED, HEAD), HEAD)
 
-    assert 1.6 < expected < 1.85
-    assert abs(baseline.predict_power(row(baseline)) - expected) < 0.15
+    assert 0.18 < expected < 0.22
+    assert abs(baseline.predict_power(row(baseline)) - expected) < 0.05
 
-    data = row(baseline).model_dump(mode="json")
-    data["power_kw"] = 2.4
+    sample = row(baseline)
+    data = sample.model_dump(mode="json")
+    data["power_kw"] = round(sample.power_kw * 1.45, 4)
 
     result = evaluate([Telemetry(**data)], baseline)
 

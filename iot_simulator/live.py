@@ -12,7 +12,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
-from iot_simulator.generate import healthy_flow, healthy_power
+from iot_simulator.generate import (
+    current_from_power,
+    healthy_flow,
+    healthy_power,
+)
 
 from backend.env import load_env
 
@@ -89,7 +93,7 @@ class PumpSim:
                 4
             )
 
-            current = round(2.0 * power, 3)
+            current = round(current_from_power(power), 3)
 
         return {
             "schema_version": "1.0",

@@ -50,14 +50,13 @@ def healthy_flow(level, speed, head):
     )
 
 
-POWER_PER_LPM_M = 0.0057
+# 0.20 kW at the 100 L/min, 3 m duty point above, so the power
+# model agrees with replay() and the README figures.
+POWER_PER_LPM_M = RATED_POWER_KW / (100 * 3)
 
 
 def healthy_power(flow_lpm, head_m, efficiency=1.0):
-
-    # Illustrative synthetic model.
-    # Nominal 88 lpm at 3 m head draws about 1.5 kW.
-
+    """Input power for a flow/head point (illustrative model)."""
     return max(
         0.0,
         POWER_PER_LPM_M * flow_lpm * head_m / efficiency
