@@ -93,3 +93,38 @@ def test_history_and_ingestion_disabled():
     )
 
     assert response.status_code == 403
+
+
+
+def test_storm_reaches_every_running_pump():
+    client.post("/api/v1/demo/replay", params={"scenario": "storm"})
+    assets = client.get("/api/v1/snapshot").json()["assets"]
+    status = {a["asset_id"]: a["status"] for a in assets}
+
+    assert status["PUMP-01"] == "capacity_exceeded"
+    assert status["PUMP-02"] == "capacity_exceeded"
+    assert status["PUMP-03"] == "standby"
+
+
+def test_realistic_electrical_values():
+    # ~0.2 kW for ~100 L/min at 3 m on 230 V single-phase
+    running = [t for t in replay("healthy") if t.pump_status == "running"]
+
+    for t in running:
+        wh_per_litre = t.power_kw * 1000 / (60 * t.discharge_lpm)
+
+        assert 0.15 < t.power_kw < 0.25
+        assert 0.8 < t.current_a < 1.4
+        assert 0.02 < wh_per_litre < 0.05
+
+
+def test_worn_pump_draws_more_current():
+    pump = [t for t in replay("deterioration") if t.asset_id == "PUMP-01"]
+
+    assert pump[-1].current_a > pump[0].current_a * 1.05
+
+
+def test_water_level_rises_when_pump_cannot_keep_up():
+    pump = [t for t in replay("storm") if t.asset_id == "PUMP-01"]
+
+    assert pump[-1].water_level_m > pump[0].water_level_m + 0.1
