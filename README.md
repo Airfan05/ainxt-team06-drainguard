@@ -147,6 +147,17 @@ python -m uvicorn backend.main:app --port 8001
 DRAINGUARD_INGEST_KEY=dev-key python -m iot_simulator.live --interval 5
 ```
 
+On Windows one command starts both and clears any stale process holding the
+port, which is what leaves a dashboard frozen on demo data:
+
+```powershell
+.\start.ps1              # API on 8001 plus one sample per pump every 5 s
+.\start.ps1 -Interval 1  # compressed demo
+.\start.ps1 -Stop
+```
+
+Leave the dashboard running separately. It proxies `/api/v1` to 8001.
+
 PUMP-01 begins wearing at a random point in the first minute, loses about
 1.2 percent of predicted flow per sample, reaches a confirmed alert after
 roughly a minute of sustained deficit, recovers, then fails outright. PUMP-02
