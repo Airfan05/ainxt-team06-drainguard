@@ -3,7 +3,7 @@ import os
 import sqlite3
 import threading
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 
 SCHEMA = """
@@ -35,6 +35,35 @@ CREATE TABLE IF NOT EXISTS asset_state (
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telemetry (
+    message_id TEXT PRIMARY KEY,
+    asset_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    source TEXT NOT NULL,
+    simulation_profile TEXT,
+    pump_status TEXT NOT NULL,
+    sensor_status TEXT NOT NULL,
+    water_level_m REAL,
+    speed_pct REAL,
+    static_head_m REAL,
+    discharge_lpm REAL,
+    inflow_lpm REAL,
+    power_kw REAL,
+    current_a REAL,
+    support_for TEXT,
+    received_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS telemetry_asset_ts
+    ON telemetry (asset_id, ts);
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    asset_id TEXT NOT NULL,
+    profile TEXT,
+    seed INTEGER,
+    onset_s REAL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT
 );
 """
 
@@ -73,6 +102,15 @@ class Store:
                 "PRAGMA table_info(alerts)"
             )
         }
+
+        if "snapshot" not in columns:
+            try:
+                self.conn.execute(
+                    "ALTER TABLE alerts ADD COLUMN snapshot TEXT"
+                )
+            except sqlite3.OperationalError as error:
+                if "duplicate column" not in str(error).lower():
+                    raise
 
         if "advice" not in columns:
             try:
@@ -219,6 +257,17 @@ class Store:
 
             self.conn.commit()
 
+    def set_alert_snapshot(self, alert_id, path):
+
+        with self.lock:
+
+            self.conn.execute(
+                "UPDATE alerts SET snapshot = ? WHERE id = ?",
+                (path, alert_id)
+            )
+
+            self.conn.commit()
+
     def set_alert_advice(self, alert_id, advice):
 
         with self.lock:
@@ -229,6 +278,167 @@ class Store:
             )
 
             self.conn.commit()
+
+    # Telemetry history
+
+    def insert_telemetry(self, row):
+
+        with self.lock:
+
+            cursor = self.conn.execute(
+                """
+                INSERT OR IGNORE INTO telemetry (
+                    message_id, asset_id, ts, source,
+                    simulation_profile, pump_status, sensor_status,
+                    water_level_m, speed_pct, static_head_m,
+                    discharge_lpm, inflow_lpm, power_kw, current_a,
+                    support_for, received_at
+                ) VALUES (
+                    :message_id, :asset_id, :ts, :source,
+                    :simulation_profile, :pump_status, :sensor_status,
+                    :water_level_m, :speed_pct, :static_head_m,
+                    :discharge_lpm, :inflow_lpm, :power_kw, :current_a,
+                    :support_for, :received_at
+                )
+                """,
+                row
+            )
+
+            self.conn.commit()
+
+        return cursor.rowcount == 1
+
+    def telemetry_series(self, asset_id, since=None, limit=2000):
+
+        query = (
+            "SELECT * FROM telemetry WHERE asset_id = ?"
+        )
+        params = [asset_id]
+
+        if since is not None:
+            query += " AND ts > ?"
+            params.append(since)
+
+        query += " ORDER BY ts ASC LIMIT ?"
+        params.append(limit)
+
+        with self.lock:
+            rows = self.conn.execute(
+                query, params
+            ).fetchall()
+
+        return [dict(row) for row in rows]
+
+    def telemetry_since(self, asset_id):
+
+        with self.lock:
+
+            row = self.conn.execute(
+                """
+                SELECT MAX(ts) AS ts FROM telemetry
+                WHERE asset_id = ?
+                """,
+                (asset_id,)
+            ).fetchone()
+
+        return row["ts"] if row and row["ts"] else None
+
+    def telemetry_count(self):
+
+        with self.lock:
+
+            row = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM telemetry"
+            ).fetchone()
+
+        return int(row["n"])
+
+    def prune_telemetry(self, keep_days):
+
+        if keep_days is None or keep_days <= 0:
+            return 0
+
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            days=keep_days
+        )
+
+        with self.lock:
+
+            cursor = self.conn.execute(
+                "DELETE FROM telemetry WHERE ts < ?",
+                (cutoff.isoformat(),)
+            )
+
+            self.conn.commit()
+
+        return cursor.rowcount
+
+    # Demo runs (ground truth for lead time)
+
+    def save_run(self, run):
+
+        with self.lock:
+
+            self.conn.execute(
+                """
+                INSERT INTO runs (
+                    run_id, asset_id, profile, seed, onset_s,
+                    started_at, ended_at
+                ) VALUES (
+                    :run_id, :asset_id, :profile, :seed, :onset_s,
+                    :started_at, :ended_at
+                )
+                ON CONFLICT (run_id) DO UPDATE SET
+                    profile = excluded.profile,
+                    seed = excluded.seed,
+                    onset_s = excluded.onset_s,
+                    started_at = excluded.started_at
+                """,
+                run
+            )
+
+            self.conn.commit()
+
+        return self.get_run(run["run_id"])
+
+    def get_run(self, run_id):
+
+        with self.lock:
+
+            row = self.conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?",
+                (run_id,)
+            ).fetchone()
+
+        return dict(row) if row else None
+
+    def end_run(self, run_id, ended_at):
+
+        with self.lock:
+
+            self.conn.execute(
+                "UPDATE runs SET ended_at = ? WHERE run_id = ?",
+                (ended_at, run_id)
+            )
+
+            self.conn.commit()
+
+        return self.get_run(run_id)
+
+    def list_runs(self, limit=20):
+
+        with self.lock:
+
+            rows = self.conn.execute(
+                """
+                SELECT * FROM runs
+                ORDER BY started_at DESC
+                LIMIT ?
+                """,
+                (limit,)
+            ).fetchall()
+
+        return [dict(row) for row in rows]
 
     # Monitor state
 
@@ -316,6 +526,7 @@ def to_alert(row):
         "raised_at": row["raised_at"],
         "acked_at": row["acked_at"],
         "advice": row["advice"],
+        "snapshot": row["snapshot"] if "snapshot" in row.keys() else None,
         "email": {
             "state": row["email_state"],
             "to": row["email_to"],

@@ -55,3 +55,6 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# Extracted demo-video frames (regenerable intermediates)
+demo/frame-*.jpg

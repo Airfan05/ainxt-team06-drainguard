@@ -33,8 +33,12 @@ class Telemetry(BaseModel):
 
     source: Literal[
         "synthetic",
-        "physical"
+        "physical",
+        "bench"
     ]
+
+    simulation_profile: Literal["flow-demo-v1"] | None = None
+    support_for: Literal["PUMP-01"] | None = None
 
     pump_status: Literal[
         "running",
@@ -78,6 +82,31 @@ class Telemetry(BaseModel):
 
     @model_validator(mode="after")
     def validate_running(self):
+
+        if self.simulation_profile is not None and self.source != "synthetic":
+            raise ValueError("The flow demo profile requires synthetic telemetry.")
+
+        if self.support_for is not None and not (
+            self.simulation_profile == "flow-demo-v1"
+            and self.source == "synthetic"
+            and self.asset_id == "PUMP-03"
+            and self.pump_status == "running"
+        ):
+            raise ValueError("Support requires marked synthetic PUMP-03 running for PUMP-01.")
+
+        if self.source == "bench":
+
+            if self.pump_status not in ("running", "off"):
+                raise ValueError("Bench telemetry is running or off only.")
+
+            if (
+                self.pump_status == "running"
+                and self.sensor_status == "ok"
+                and self.discharge_lpm is None
+            ):
+                raise ValueError("Running bench equipment requires discharge flow.")
+
+            return self
 
         if (
             self.pump_status == "running"
@@ -139,8 +168,40 @@ class AlertSettings(BaseModel):
         return value
 
 
+class ChatTurn(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=400)
+
+
 class ChatRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
     message: str = Field(max_length=2000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=10)
+
+
+class LinkSample(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    ts: AwareDatetime
+    attempt_ms: float | None = Field(default=None, ge=0, le=120000)
+    ok: bool
+    bytes: int = Field(default=0, ge=0, le=100000000)
+    path_label: str | None = Field(default=None, max_length=60)
+
+
+class RunStart(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(min_length=1, max_length=60)
+    asset_id: Literal["PUMP-01", "PUMP-02", "PUMP-03"] = "PUMP-01"
+    profile: Literal["legacy", "flow-demo"] = "legacy"
+    seed: int | None = None
+    onset_s: float | None = Field(default=None, ge=0, le=86400)
+    started_at: AwareDatetime

@@ -319,7 +319,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "MODE", "live")
     monkeypatch.setenv("DRAINGUARD_INGEST_KEY", "test-key")
     monkeypatch.setattr(main, "history", __import__("collections").defaultdict(list))
-    monkeypatch.setattr(main, "seen", set())
     monkeypatch.setattr(main, "received", {})
 
     with TestClient(main.app) as test_client:

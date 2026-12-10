@@ -5,12 +5,18 @@ import time
 
 from collections import deque
 
+from backend.flow_profile import STATUS_PRIORITY
+
 
 MAX_QUESTION = 500
 MAX_REPLY = 900
 MAX_CONTEXT = 6000
+MAX_HISTORY = 3000
+MAX_TURNS = 6
+MAX_TURN = 400
 WINDOW_S = 60
 BURST = 20
+GLOBAL_BURST = 60
 
 SYSTEM = (
     "You are an operator assistant for a drainage pump dashboard. "
@@ -20,12 +26,20 @@ SYSTEM = (
     "Never output HTML, code, commands or links. "
     "Write plain sentences with no markdown, bullets or bold. "
     "Never claim to have changed, acknowledged, emailed or fixed anything. "
-    "You may turn the numbers in CONTEXT into a maintenance window even "
-    "when no schedule is listed. Treat critical severity or a deficit of "
-    "40 percent or more as within 24 hours, a warning or a deficit of "
-    "20 percent or more as within the week, and anything else as the next "
-    "planned service. Name the asset, give the window, and say it is a "
-    "recommendation rather than a confirmed schedule. "
+    "Prioritize current fresh eligible assets: critical, major, minor, then healthy. "
+    "Alerts are historical notifications, not evidence of current severity. "
+    "An unusual pattern is an observation only, never a severity and never "
+    "a reason to raise urgency. "
+    "Never diagnose standby, off, unknown or stale assets as active flow failures. "
+    "For current critical flow, say Immediate repair required and recommend "
+    "immediate operator attention, never a 24-hour maintenance window. "
+    "For major flow prioritize inspection and repair; for minor flow recommend inspection. "
+    "For legacy deficits of 40 percent or more recommend within 24 hours, "
+    "and warnings or deficits of 20 percent or more within the week; otherwise "
+    "recommend next planned service. Recommendations are not confirmed schedules. "
+    "For flow-demo-v1 use only the backend flow stage for severity, never current or energy intensity. "
+    "Identify flow-demo-v1 as synthetic and backup_support as simulated evidence only. "
+    "You are advisory only: never issue physical pump or backup activation commands. "
     "When asked how to fix a machine, name the inspection step that fits "
     "the condition. "
     "Keep the answer under 120 words."
@@ -59,7 +73,15 @@ ASSET_FIELDS = (
     "actual_flow_lpm",
     "consecutive_deficit_samples",
     "stale",
-    "last_received_at"
+    "last_received_at",
+    "source",
+    "simulation_profile",
+    "expected_energy_wh_per_l",
+    "pump_status",
+    "support_for",
+    "recommendation",
+    "unusual",
+    "unusual_reason",
 )
 
 ALERT_FIELDS = (
@@ -113,15 +135,62 @@ def check_question(text):
     return question
 
 
+def check_history(history):
+    """Six turns at most, oldest dropped, every turn validated like live text."""
+
+    if not history:
+        return []
+
+    turns = []
+
+    for turn in list(history)[-MAX_TURNS:]:
+
+        role = getattr(turn, "role", None)
+        content = getattr(turn, "content", None)
+
+        if role not in ("user", "assistant"):
+            raise Rejected("History roles must be user or assistant.")
+
+        if not isinstance(content, str) or not content.strip():
+            raise Rejected("History turns cannot be empty.")
+
+        if len(content) > MAX_TURN:
+            raise Rejected(
+                f"Keep each history turn under {MAX_TURN} characters."
+            )
+
+        if role == "user":
+            turns.append(("user", check_question(content)))
+        else:
+            cleaned = scrub_reply(content)
+
+            if not cleaned:
+                raise Rejected("A history turn was refused.")
+
+            turns.append(("assistant", cleaned))
+
+    return turns
+
+
 def build_context(snapshot, alerts, policy):
 
-    views = [_asset(a) for a in (snapshot or {}).get("assets") or []]
+    assets = sorted(
+        (snapshot or {}).get("assets") or [],
+        key=lambda a: (
+            not _eligible(a),
+            STATUS_PRIORITY.get(a.get("status"), 10),
+            a.get("asset_id", ""),
+        ),
+    )
+    views = [_asset(a) for a in assets]
     notes = [_alert(a) for a in newest(alerts, 10)]
 
     payload = {
         "mode": (snapshot or {}).get("mode"),
         "assets": views,
         "alerts": notes,
+        "alerts_scope": "Historical notifications only; use current eligible assets for urgency.",
+        "backup_support": (snapshot or {}).get("backup_support"),
         "policy": {
             "confirm_samples": policy.get("confirm_samples"),
             "clear_samples": policy.get("clear_samples"),
@@ -199,29 +268,86 @@ class RateLimit:
 
 class Chat:
 
-    def __init__(self, llm, limiter=None):
+    def __init__(self, llm, limiter=None, global_limiter=None):
 
         self.llm = llm
         self.limiter = limiter or RateLimit()
+        self.global_limiter = global_limiter or RateLimit(burst=GLOBAL_BURST)
+        self.limiters = {}
+        self.lock = threading.Lock()
 
-    def ask(self, question, context):
+    def limiter_for(self, client_key):
+
+        if not client_key:
+            return self.limiter
+
+        with self.lock:
+
+            if client_key not in self.limiters:
+                self.limiters[client_key] = RateLimit(
+                    burst=self.limiter.burst,
+                    window_s=self.limiter.window_s
+                )
+
+            return self.limiters[client_key]
+
+    def ask(self, question, context, history=None, client_key=None):
 
         question = check_question(question)
+        turns = check_history(history)
 
         if not self.llm.configured:
             raise ChatUnavailable("The assistant is not configured.")
 
-        if not self.limiter.allow():
+        if not self.limiter_for(client_key).allow():
             raise TooMany(
                 "Too many questions. Try again in a minute."
             )
 
-        prompt = f"CONTEXT:\n{context}\n\nQUESTION:\n{question}"
+        if not self.global_limiter.allow():
+            raise TooMany(
+                "The assistant is busy. Try again in a minute."
+            )
+
+        if turns:
+            messages = [
+                {
+                    "role": "user",
+                    "content": f"CONTEXT:\n{context}"
+                },
+                {
+                    "role": "assistant",
+                    "content": "Understood. I will answer only from that context."
+                }
+            ] + [
+                {"role": role, "content": content}
+                for role, content in turns
+            ] + [
+                {"role": "user", "content": question}
+            ]
+
+            # Budget: drop the oldest turns before the context, never the question.
+            while (
+                turns
+                and len(_compact(messages)) > MAX_CONTEXT + MAX_HISTORY
+            ):
+                turns = turns[1:]
+                messages = messages[:2] + [
+                    {"role": role, "content": content}
+                    for role, content in turns
+                ] + [{"role": "user", "content": question}]
+        else:
+            messages = [
+                {
+                    "role": "user",
+                    "content": f"CONTEXT:\n{context}\n\nQUESTION:\n{question}"
+                }
+            ]
 
         try:
             reply = self.llm.complete(
                 SYSTEM,
-                [{"role": "user", "content": prompt}],
+                messages,
                 max_tokens=500
             )
         except Exception:
@@ -249,14 +375,24 @@ def newest(alerts, count):
     return ordered[:count]
 
 
-def _asset(asset):
+def _eligible(asset):
+    return (
+        not asset.get("stale", False)
+        and asset.get("status") not in ("standby", "off", "unknown")
+        and asset.get("pump_status", "running") == "running"
+    )
 
-    return {key: asset.get(key) for key in ASSET_FIELDS}
+
+def _asset(asset):
+    view = {key: asset.get(key) for key in ASSET_FIELDS}
+    view["maintenance_eligible"] = _eligible(asset)
+    return view
 
 
 def _alert(alert):
 
     view = {key: alert.get(key) for key in ALERT_FIELDS}
+    view["historical"] = True
     view["acked"] = bool(
         alert.get("acked", alert.get("acked_at") is not None)
     )

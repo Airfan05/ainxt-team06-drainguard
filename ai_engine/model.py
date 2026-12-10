@@ -2,6 +2,7 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error
 
 from iot_simulator.generate import power_targets, training_data
+from backend.flow_profile import FLOW_PROFILE, evaluate_flow
 
 
 class Baseline:
@@ -121,6 +122,9 @@ class Baseline:
 def evaluate(history, baseline):
 
     t = history[-1]
+
+    if t.simulation_profile == FLOW_PROFILE or t.source == "bench":
+        return evaluate_flow(t)
 
     expected = baseline.predict(t)
     actual = t.discharge_lpm
@@ -282,5 +286,9 @@ def evaluate(history, baseline):
         "recommendation": action,
         "model_version": "synthetic-rf-v1",
         "source": t.source,
+        "simulation_profile": t.simulation_profile,
+        "expected_energy_wh_per_l": None,
+        "pump_status": t.pump_status,
+        "support_for": t.support_for,
         "timestamp": t.timestamp.isoformat()
     }

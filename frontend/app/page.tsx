@@ -27,6 +27,28 @@ type Asset = {
   source: string;
   stale: boolean;
   timestamp: string;
+  simulation_profile?: "flow-demo-v1" | null;
+  expected_energy_wh_per_l?: number | null;
+  pump_status?: string;
+  forecast?: {
+    slope_pct_per_min: number;
+    target_pct: number;
+    eta_breach_min: number | null;
+    eta_breach_min_low: number | null;
+    eta_breach_min_high: number | null;
+    eta_failure_min: number | null;
+    n: number;
+    basis: string;
+  } | null;
+  support_for?: string | null;
+  unusual?: {
+    score: number;
+    flagged: boolean;
+    drivers: string[];
+    n: number;
+    basis: string;
+  } | null;
+  unusual_reason?: string | null;
 };
 
 type Snapshot = {
@@ -34,7 +56,79 @@ type Snapshot = {
   assets: Asset[];
   storage: string;
   network_verified: boolean;
+  link?: {
+    state: string;
+    p50_ms: number | null;
+    p95_ms: number | null;
+    jitter_ms: number | null;
+    loss_pct: number | null;
+    kbps: number | null;
+    samples: number;
+    last_at: string | null;
+  };
+  link_label?: string | null;
+  lead_time?: {
+    detect_lead_s: number | null;
+    total_lead_s: number | null;
+    samples_between: number;
+    breach_pct: number;
+    detect_pct: number;
+    reached_breach: boolean;
+    profile: string | null;
+  } | null;
+  backup_support?: {
+    active: boolean;
+    primary_asset_id: string;
+    backup_asset_id: string;
+    simulated: boolean;
+  };
 };
+
+type FlowStage = "healthy" | "minor" | "major" | "critical";
+type FlowNotice = { asset_id: string; stage: FlowStage; message: string };
+type FlowMemory = Record<string, { seen: FlowStage[]; healthyAt?: string }>;
+type Alert = {
+  asset_id: string;
+  kind: string;
+  severity: string;
+  advice: string | null;
+  raised_at: string;
+  email: { state: string; error: string | null };
+};
+
+const isFlowProfile = (asset: Asset | undefined) =>
+  asset?.simulation_profile === "flow-demo-v1";
+const isAlarmStage = (stage: string): stage is FlowStage =>
+  stage === "minor" || stage === "major" || stage === "critical";
+const expectedFlow = (asset: Asset | undefined) =>
+  isFlowProfile(asset) && asset?.pump_status === "running"
+    ? 100
+    : asset?.expected_flow_lpm ?? null;
+const alertTime = (alert: Alert) =>
+  Date.parse(alert.raised_at) || 0;
+
+function deliveryText(alert: Alert | undefined, unavailable: boolean) {
+  if (unavailable) return "Email delivery status unavailable.";
+  if (!alert) return "No matching current-stage alert; email delivery not confirmed.";
+  switch (alert.email.state) {
+    case "sent": return "Email sent. SMTP accepted the message; inbox delivery is not verified.";
+    case "queued": return "Email queued. Not yet sent.";
+    case "pending": return "Email pending. Not yet sent.";
+    case "skipped": return `Email skipped. Not sent.${alert.email.error ? ` ${alert.email.error}.` : ""}`;
+    case "suppressed": return "Email suppressed. Not sent.";
+    case "failed": return "Email failed. Delivery is not confirmed.";
+    default: return "Email delivery status unavailable.";
+  }
+}
+
+function FlowEvidence({ asset, primary = false }: { asset: Asset; primary?: boolean }) {
+  return (
+    <div className="flow-evidence" data-flow-profile="flow-demo-v1">
+      <p>{primary ? "Primary flow" : `${asset.asset_id} flow`}: <strong>{format(asset.actual_flow_lpm)} L/min</strong> actual / <strong>100 L/min</strong> expected baseline.</p>
+      <p>Energy intensity: <strong>{format(asset.energy_wh_per_l, 4)} Wh/L</strong> actual / <strong>0.033 Wh/L</strong> expected.</p>
+    </div>
+  );
+}
 
 type Point = {
   timestamp: string;
@@ -44,7 +138,6 @@ type Point = {
 };
 
 const scenarios = [
-  "healthy",
   "deterioration",
   "storm",
   "startup",
@@ -52,7 +145,17 @@ const scenarios = [
   "repaired"
 ];
 
-const label = (value: string) => value.replaceAll("_", " ");
+const FLOW_SCENARIO_OPTIONS = [
+  { value: "auto", label: "Auto progression" },
+  { value: "healthy", label: "Scenario 1 · Healthy" },
+  { value: "minor", label: "Scenario 2 · Minor" },
+  { value: "major", label: "Scenario 3 · Major" },
+  { value: "critical", label: "Scenario 4 · Critical" },
+  { value: "bench", label: "Bench rig (live)" }
+] as const;
+
+const label = (value: string) =>
+  value === "bench" ? "Bench rig (live)" : value.replaceAll("_", " ");
 
 type Theme = "dark" | "light";
 
@@ -119,6 +222,20 @@ function ThemeOptions({
 }
 
 function NavIcon({ id }: { id: View }) {
+  if (id === "assistant") {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        className="nav-icon"
+        src="/assistant-icon.jpg"
+        alt=""
+        aria-hidden="true"
+        width={16}
+        height={16}
+      />
+    );
+  }
+
   return (
     <svg
       className="nav-icon"
@@ -186,9 +303,11 @@ const day = (iso: string) =>
 const tone = (status: string) =>
   status === "healthy"
     ? "ok"
-    : status === "maintenance"
+    : status === "critical"
+      ? "critical"
+      : status === "major" || status === "maintenance"
       ? "danger"
-      : status === "watch" ||
+      : status === "minor" || status === "watch" ||
           status === "capacity_exceeded"
         ? "warn"
         : "neutral";
@@ -343,6 +462,117 @@ export default function Page() {
 
   const [adviceByAsset, setAdviceByAsset] =
     useState<Record<string, string>>({});
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [deliveryUnavailable, setDeliveryUnavailable] = useState(false);
+  const [flowNotices, setFlowNotices] = useState<FlowNotice[]>([]);
+  const flowMemory = useRef<FlowMemory | null>(null);
+
+  const [flowPin, setFlowPin] = useState<string>("auto");
+
+  const recordFlowTransitions = useCallback((data: Snapshot) => {
+    if (flowMemory.current === null) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem("drainguard.flow-stages.v1") ?? "{}");
+        const restored: FlowMemory = {};
+        if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+          for (const [id, entry] of Object.entries(saved)) {
+            if (!entry || typeof entry !== "object" || !("seen" in entry) || !Array.isArray(entry.seen)) continue;
+            restored[id] = {
+              seen: entry.seen.filter(isAlarmStage),
+              healthyAt: "healthyAt" in entry && typeof entry.healthyAt === "string" ? entry.healthyAt : undefined
+            };
+          }
+        }
+        flowMemory.current = restored;
+      } catch {
+        flowMemory.current = {};
+      }
+    }
+    const memory = flowMemory.current ?? {};
+    const incoming: FlowNotice[] = [];
+    for (const current of data.assets) {
+      if (!isFlowProfile(current) || current.stale) continue;
+      const entry = memory[current.asset_id] ?? { seen: [] };
+      if (current.status === "healthy") {
+        memory[current.asset_id] = { seen: [], healthyAt: current.timestamp };
+      } else if (isAlarmStage(current.status)) {
+        if (!entry.seen.includes(current.status)) {
+          entry.seen.push(current.status);
+          incoming.push({
+            asset_id: current.asset_id,
+            stage: current.status,
+            message: `${current.asset_id} entered ${current.status}. ` +
+              `${current.status === "critical" ? "Immediate repair required. " : "Inspect the pump and arrange repair. "}` +
+              `Flow ${format(current.actual_flow_lpm)} of expected 100 L/min. ` +
+              `Energy intensity ${format(current.energy_wh_per_l, 4)} actual / 0.033 expected Wh/L. Synthetic simulation.`
+          });
+        }
+        memory[current.asset_id] = entry;
+      }
+    }
+    flowMemory.current = memory;
+    try {
+      sessionStorage.setItem("drainguard.flow-stages.v1", JSON.stringify(memory));
+    } catch {}
+    setFlowNotices(previous => [
+      ...previous.filter(notice => data.assets.some(current =>
+        current.asset_id === notice.asset_id && !current.stale &&
+        isFlowProfile(current) && current.status === notice.stage
+      )),
+      ...incoming
+    ]);
+  }, []);
+
+  const [flood, setFlood] = useState<{
+    balance: {
+      inflow_lpm?: number;
+      outflow_lpm?: number;
+      net_lpm?: number;
+      fill_min?: number | null;
+      fill_min_low?: number | null;
+      fill_min_high?: number | null;
+      band?: string | null;
+      rain_mm_3h?: number;
+      error?: string;
+    };
+    narrative: string;
+    rain?: { source?: string; fetched_at?: string } | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+
+    const load = async () => {
+      try {
+        const response = await fetch(`${API}/api/v1/flood/forecast`);
+        if (!response.ok) return;
+        const body = await response.json();
+        if (alive) setFlood(body);
+      } catch {}
+    };
+
+    void load();
+    // Retry sooner than the refresh interval while nothing has loaded yet.
+    const timer = setInterval(load, 15000);
+
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const [cameraOk, setCameraOk] = useState(false);
+  const [cameraTick, setCameraTick] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(
+      // Slower than the frame rate on purpose: a new src aborts the
+      // previous request, and an aborted request never reports a load.
+      () => setCameraTick(value => value + 1),
+      3000
+    );
+    return () => clearInterval(timer);
+  }, []);
 
   const [chatTurns, setChatTurns] = useState<
     { role: "you" | "assistant"; text: string }[]
@@ -371,7 +601,13 @@ export default function Page() {
       const response = await fetch(`${API}/api/v1/chat`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ message: question })
+        body: JSON.stringify({
+          message: question,
+          history: chatTurns.slice(-6).map(turn => ({
+            role: turn.role === "you" ? "user" : "assistant",
+            content: turn.text.slice(0, 400)
+          }))
+        })
       });
 
       const body = await response.json().catch(() => null);
@@ -468,37 +704,48 @@ export default function Page() {
       if (mine !== sequence.current) return;
 
       setSnapshot(data);
+      recordFlowTransitions(data);
 
-      // Model-written operator notes, when the backend has a model key set.
-      // Each is two sentences of guidance; the rule-based text stays the alert.
+      try {
+        const pinResponse = await fetch(
+          `${API}/api/v1/demo/scenario`,
+          { cache: "no-store" }
+        );
+        if (pinResponse.ok && mine === sequence.current) {
+          const pinPayload: { scenario?: string } = await pinResponse.json();
+          setFlowPin(
+            FLOW_SCENARIO_OPTIONS.some(option => option.value === pinPayload.scenario)
+              ? (pinPayload.scenario as string)
+              : "auto"
+          );
+        }
+      } catch {}
+
       try {
         const notesResponse = await fetch(
           `${API}/api/v1/alerts`,
           { cache: "no-store" }
         );
-
-        if (notesResponse.ok) {
-          const payload: {
-            alerts?: {
-              asset_id: string;
-              advice: string | null;
-            }[];
-          } = await notesResponse.json();
-
-          const notes: Record<string, string> = {};
-
-          for (const alert of payload.alerts ?? []) {
-            if (alert.advice && alert.advice.trim()) {
-              notes[alert.asset_id] = alert.advice.trim();
-            }
-          }
-
-          if (mine === sequence.current) {
-            setAdviceByAsset(notes);
+        if (!notesResponse.ok) throw Error(`Alerts ${notesResponse.status}`);
+        const payload: { alerts?: Alert[] } = await notesResponse.json();
+        const newest = [...(payload.alerts ?? [])].sort((a, b) => alertTime(b) - alertTime(a));
+        const notes: Record<string, string> = {};
+        for (const alert of newest) {
+          if (!notes[alert.asset_id] && alert.advice?.trim()) {
+            notes[alert.asset_id] = alert.advice.trim();
           }
         }
+        if (mine === sequence.current) {
+          setAdviceByAsset(notes);
+          setAlerts(newest);
+          setDeliveryUnavailable(false);
+        }
       } catch {
-        // A missing model key is not an error: the rule text still stands.
+        if (mine === sequence.current) {
+          setAdviceByAsset({});
+          setAlerts([]);
+          setDeliveryUnavailable(true);
+        }
       }
 
       if (
@@ -538,7 +785,7 @@ export default function Page() {
     } finally {
       if (manual) setRefreshing(false);
     }
-  }, [asset]);
+  }, [asset, recordFlowTransitions]);
 
   useEffect(() => {
     void refresh();
@@ -675,6 +922,30 @@ export default function Page() {
     );
   }, [showWelcome]);
 
+  async function chooseFlowPin(value: string) {
+    setBusy(true);
+    try {
+      const response = await fetch(
+        `${API}/api/v1/demo/scenario?scenario=${encodeURIComponent(value)}`,
+        { method: "POST" }
+      );
+      if (!response.ok) {
+        throw Error(`Scenario ${response.status}`);
+      }
+      setFlowPin(value);
+      setNote(
+        value === "auto"
+          ? "Automatic four-stage progression resumed."
+          : `${label(value)} scenario pinned.`
+      );
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function loadScenario(value: string) {
     setBusy(true);
     setPending(value);
@@ -712,6 +983,20 @@ export default function Page() {
   const selected = snapshot?.assets.find(
     a => a.asset_id === asset
   );
+  const profiled = isFlowProfile(selected);
+  const currentCritical = (snapshot?.assets ?? []).filter(current =>
+    isFlowProfile(current) && current.status === "critical" && !current.stale
+  );
+  const hasFlowProfile = snapshot?.assets.some(isFlowProfile) ?? false;
+  const currentStageAlert = (current: Asset | undefined) => {
+    if (!current || current.stale || !isAlarmStage(current.status)) return undefined;
+    const latest = alerts.find(alert => alert.asset_id === current.asset_id &&
+      /^flow_(minor|major|critical)$/.test(alert.kind));
+    const healthyAt = flowMemory.current?.[current.asset_id]?.healthyAt;
+    if (latest?.kind !== `flow_${current.status}` || latest.severity !== current.status ||
+      (healthyAt && alertTime(latest) < Date.parse(healthyAt))) return undefined;
+    return latest;
+  };
 
   const flowMax = useMemo(() => {
     const values = [
@@ -805,7 +1090,7 @@ export default function Page() {
     Math.max(0, deficit ?? 0)
   );
 
-  const expected = selected?.expected_flow_lpm ?? null;
+  const expected = expectedFlow(selected);
   const actual = selected?.actual_flow_lpm ?? null;
   const share = expected !== null && expected > 0 && actual !== null
     ? Math.round(actual / expected * 100)
@@ -824,7 +1109,7 @@ export default function Page() {
         : `${delta > 0 ? "+" : "−"}${Math.abs(delta).toFixed(1)} L/min ${delta > 0 ? "above" : "below"} expected`;
 
   const energy = selected?.energy_wh_per_l ?? null;
-  const projectedEnergy =
+  const projectedEnergy = profiled ? 0.033 :
     energy !== null &&
     actual !== null &&
     expected !== null &&
@@ -844,7 +1129,6 @@ export default function Page() {
   const shownEnergy = useCountUp(energy);
 
   const stale = selected?.stale === true;
-  const demo = snapshot?.mode === "demo";
 
   const [announcement, setAnnouncement] =
     useState("");
@@ -852,7 +1136,7 @@ export default function Page() {
   const lastAnnouncement = useRef("");
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || isFlowProfile(selected)) return;
 
     const key = `${selected.asset_id}|${selected.status}|${selected.stale}`;
 
@@ -1097,6 +1381,57 @@ export default function Page() {
             {announcement}
           </p>
 
+          {currentCritical.map(current => (
+            <section
+              key={current.asset_id}
+              className="flow-critical-banner"
+              data-flow-profile="flow-demo-v1"
+              data-flow-banner={current.asset_id}
+              aria-labelledby={`critical-title-${current.asset_id}`}
+            >
+              <div className="flow-banner-head">
+                <h2 id={`critical-title-${current.asset_id}`}>Immediate repair required</h2>
+                <span className="status-pill" data-tone="critical">Critical · {current.asset_id}</span>
+              </div>
+              <p>Arrange immediate inspection and repair of {current.asset_id}. Physical intervention requires engineer approval.</p>
+              <FlowEvidence asset={current} primary />
+              <p data-flow-backup>
+                {snapshot?.backup_support?.active &&
+                 snapshot.backup_support.primary_asset_id === current.asset_id &&
+                 snapshot.backup_support.backup_asset_id === "PUMP-03" &&
+                 snapshot.backup_support.simulated
+                  ? "PUMP-03 backup support active. Simulated support only; no physical pump command sent."
+                  : "Awaiting PUMP-03 backup support confirmation. Simulated support is not confirmed; no physical pump command sent."}
+              </p>
+              <p data-flow-delivery>{deliveryText(currentStageAlert(current), deliveryUnavailable)}</p>
+            </section>
+          ))}
+
+          {flowNotices.length > 0 && (
+            <aside className="flow-popup" aria-label="Pump status transitions" data-flow-profile="flow-demo-v1">
+              {flowNotices.map(notice => (
+                <div className="flow-notice" key={`${notice.asset_id}-${notice.stage}`} data-flow-notice={notice.asset_id} data-stage={notice.stage} data-tone={tone(notice.stage)}>
+                  <p role={notice.stage === "critical" ? "alert" : "status"} aria-live={notice.stage === "critical" ? "assertive" : "polite"} aria-atomic="true">{notice.message}</p>
+                  <p data-flow-delivery>{deliveryText(currentStageAlert(snapshot?.assets.find(current => current.asset_id === notice.asset_id)), deliveryUnavailable)}</p>
+                  <button type="button" className="btn" aria-label={`Dismiss ${notice.asset_id} ${notice.stage} notification`} onClick={() => setFlowNotices(previous => previous.filter(item => item !== notice))}>Dismiss notification</button>
+                </div>
+              ))}
+            </aside>
+          )}
+
+          {hasFlowProfile && (
+            <section className="flow-reference" aria-labelledby="flow-reference-title" data-flow-profile="flow-demo-v1">
+              <h2 id="flow-reference-title">Scenario progression reference</h2>
+              <ol>
+                <li data-tone="ok"><strong>Healthy</strong><span>80 to 100 L/min</span></li>
+                <li data-tone="warn"><strong>Minor</strong><span>60 to &lt;80 L/min</span></li>
+                <li data-tone="danger"><strong>Major</strong><span>40 to &lt;60 L/min</span></li>
+                <li data-tone="critical"><strong>Critical</strong><span>&lt;40 L/min · immediate repair</span></li>
+              </ol>
+              <p>Flow-demo-v1 · synthetic telemetry. Expected flow 100 L/min; expected intensity 0.033 Wh/L. Severity comes from backend discharge-flow classification, not energy intensity.</p>
+            </section>
+          )}
+
           {controlsVisible && (
           <section
             id="replay"
@@ -1108,18 +1443,34 @@ export default function Page() {
               <span className="field-label">Scenario</span>
 
               <select
-                disabled={busy || !demo}
-                value={pending ?? scenario}
+                disabled={busy}
+                value={flowPin !== "auto" ? flowPin : (pending ?? scenario)}
                 aria-describedby="scenario-hint"
-                onChange={e =>
-                  void loadScenario(e.target.value)
-                }
+                onChange={e => {
+                  const value = e.target.value;
+                  if (FLOW_SCENARIO_OPTIONS.some(
+                    option => option.value === value
+                  )) {
+                    void chooseFlowPin(value);
+                  } else {
+                    void loadScenario(value);
+                  }
+                }}
               >
-                {scenarios.map(s => (
-                  <option key={s} value={s}>
-                    {label(s)}
-                  </option>
-                ))}
+                <optgroup label="Flow scenarios">
+                  {FLOW_SCENARIO_OPTIONS.map(option => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Historical replay">
+                  {scenarios.map(s => (
+                    <option key={s} value={s}>
+                      {label(s)}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </label>
 
@@ -1127,7 +1478,7 @@ export default function Page() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || !demo}
+              disabled={busy}
               aria-busy={busy}
               onClick={() =>
                 void loadScenario(pending ?? scenario)
@@ -1141,7 +1492,7 @@ export default function Page() {
             <button
               type="button"
               className="btn btn-quiet"
-              disabled={busy || !demo}
+              disabled={busy}
               title="Replay the default deterioration scenario and reseed the synthetic history"
               onClick={() =>
                 void loadScenario("deterioration")
@@ -1167,9 +1518,9 @@ export default function Page() {
               refreshButton("refresh-inline")}
 
             <p id="scenario-hint" className="fine">
-              Scenario replay is available in demo mode only.
-              Historical replay is synthetic; no verified 5G feed
-              is connected to this starter.
+              Scenarios 1 to 4 pin the stage in demo or live mode;
+              Auto progression cycles all four. Historical replay loads
+              a stored synthetic story. No real pump control.
             </p>
 
             <p className="status-line" role="status" aria-live="polite">
@@ -1234,6 +1585,7 @@ export default function Page() {
             {show.deficit && (
             <section
               className="card c-deficit"
+              data-flow-profile={profiled ? "flow-demo-v1" : undefined}
               style={{ "--i": 1 } as CSSProperties}
               aria-labelledby="deficit-title"
             >
@@ -1250,7 +1602,9 @@ export default function Page() {
                   aria-label={
                     deficit === null
                       ? "Flow deficit not reported."
-                      : `Flow deficit ${format(deficit)} percent of expected flow. Watch threshold 15 percent. ${pips} consecutive deficit samples, maintenance threshold 3.`
+                      : profiled
+                        ? `Flow deficit ${format(deficit)} percent of expected 100 L/min. Backend status ${selected?.status}. See the scenario progression reference for thresholds.`
+                        : `Flow deficit ${format(deficit)} percent of expected flow. Watch threshold 15 percent. ${pips} consecutive deficit samples, maintenance threshold 3.`
                   }
                 >
                   <circle
@@ -1276,14 +1630,14 @@ export default function Page() {
                     } as CSSProperties}
                   />
 
-                  <line
+                  {!profiled && <line
                     className="donut-tick"
                     x1="70"
                     y1="1"
                     x2="70"
                     y2="11"
                     transform="rotate(54 70 70)"
-                  />
+                  />}
 
                   <text
                     className="donut-centre"
@@ -1307,21 +1661,21 @@ export default function Page() {
                 </svg>
               </div>
 
-              <p className="pips">
-                {`${pips} consecutive samples · maintenance at 3`}
-                <span className="pip-row" aria-hidden="true">
-                  {[0, 1, 2].map(i => (
-                    <span
-                      key={i}
-                      className={i < pips ? "pip is-on" : "pip"}
-                    />
-                  ))}
-                </span>
-              </p>
-
-              <p className="card-note">
-                Watch threshold marked at 15% on the ring.
-              </p>
+              {profiled ? (
+                <p className="card-note" data-flow-profile="flow-demo-v1">Status {label(selected?.status ?? "unknown")} · fixed expected flow 100 L/min. Flow thresholds, not consecutive samples, determine this simulation stage.</p>
+              ) : (
+                <>
+                  <p className="pips">
+                    {`${pips} consecutive samples · maintenance at 3`}
+                    <span className="pip-row" aria-hidden="true">
+                      {[0, 1, 2].map(i => (
+                        <span key={i} className={i < pips ? "pip is-on" : "pip"} />
+                      ))}
+                    </span>
+                  </p>
+                  <p className="card-note">Watch threshold marked at 15% on the ring.</p>
+                </>
+              )}
             </section>
             )}
 
@@ -1408,13 +1762,17 @@ export default function Page() {
                     key={a.asset_id}
                     type="button"
                     className="asset-row"
+                    data-flow-profile={isFlowProfile(a) ? "flow-demo-v1" : undefined}
+                    data-asset-id={a.asset_id}
+                    data-stage={a.status}
                     aria-pressed={a.asset_id === asset}
                     aria-controls="detail-cards"
                     aria-label={
                       `${a.asset_id}, ${label(a.status)}, ` +
                       (a.deficit_pct == null
                         ? "no deficit reading"
-                        : `${format(a.deficit_pct)} percent deficit`)
+                        : `${format(a.deficit_pct)} percent deficit`) +
+                      (isFlowProfile(a) ? `, actual flow ${format(a.actual_flow_lpm)} L/min, expected baseline 100 L/min, actual intensity ${format(a.energy_wh_per_l, 4)} Wh/L, expected 0.033 Wh/L` : "")
                     }
                     onClick={() => setAsset(a.asset_id)}
                   >
@@ -1428,7 +1786,7 @@ export default function Page() {
                       {a.asset_id}
                     </span>
 
-                    <span className="asset-status" aria-hidden="true">
+                    <span className="asset-status" data-tone={tone(a.status)} aria-hidden="true">
                       {label(a.status)}
                     </span>
 
@@ -1439,6 +1797,13 @@ export default function Page() {
                     <span className="chevron" aria-hidden="true">
                       ›
                     </span>
+                    {isFlowProfile(a) && (
+                      <span className="flow-asset-evidence" aria-hidden="true">
+                        Flow {format(a.actual_flow_lpm)} / 100 L/min baseline · intensity {format(a.energy_wh_per_l, 4)} / 0.033 Wh/L (actual / expected)
+                        {a.pump_status ? ` · ${a.pump_status}` : ""}
+                        {a.support_for ? ` · supporting ${a.support_for} (simulated)` : ""}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -1624,6 +1989,7 @@ export default function Page() {
             {show.energy && (
             <section
               className="card c-energy"
+              data-flow-profile={profiled ? "flow-demo-v1" : undefined}
               id="energy"
               style={{ "--i": 5 } as CSSProperties}
               aria-labelledby="energy-title"
@@ -1633,8 +1999,8 @@ export default function Page() {
                 <span className="card-unit">Wh/L</span>
               </div>
 
-              <p className="hero-value">
-                <span>{format(shownEnergy, 3)}</span>
+              <p className="hero-value" data-flow-profile={profiled ? "flow-demo-v1" : undefined}>
+                <span>{format(profiled ? energy : shownEnergy, profiled ? 4 : 3)}</span>
                 <small>Wh/L</small>
               </p>
 
@@ -1654,12 +2020,12 @@ export default function Page() {
                     />
                   </span>
                   <span className="bar-value">
-                    {format(energy, 3)}
+                    {format(energy, profiled ? 4 : 3)}
                   </span>
                 </div>
 
                 <div className="bar-row">
-                  <span className="bar-label">At expected</span>
+                  <span className="bar-label">{profiled ? "Expected" : "At expected"}</span>
                   <span className="bar-track" aria-hidden="true">
                     <span
                       key={`pe-${projectedEnergy ?? "none"}`}
@@ -1682,9 +2048,11 @@ export default function Page() {
               </div>
 
               <p className="card-note">
-                {projectedEnergy === null
-                  ? "Expected flow unavailable, so no projection is shown."
-                  : "Projected from the current power draw at expected flow — derived, not a measured healthy baseline."}
+                {profiled
+                  ? `Actual ${format(energy, 4)} Wh/L / expected 0.033 Wh/L. Fixed synthetic baseline; low intensity does not determine severity.`
+                  : projectedEnergy === null
+                    ? "Expected flow unavailable, so no projection is shown."
+                    : "Projected from the current power draw at expected flow — derived, not a measured healthy baseline."}
               </p>
             </section>
             )}
@@ -1692,6 +2060,7 @@ export default function Page() {
             {show.advisory && (
             <section
               className="card c-advisory"
+              data-flow-profile={profiled ? "flow-demo-v1" : undefined}
               style={{ "--i": 6 } as CSSProperties}
               aria-labelledby="advisory-title"
             >
@@ -1717,27 +2086,35 @@ export default function Page() {
                   {stale
                     ? "stale"
                     : label(selected?.status ?? "no data")}
+                  {stale && profiled ? ` · ${label(selected?.status ?? "unknown")} (last reading)` : ""}
                 </span>
               </div>
+
+              {profiled && selected && (
+                <>
+                  <FlowEvidence asset={selected} />
+                  {isAlarmStage(selected.status) && <p className="card-note" data-flow-profile="flow-demo-v1" data-flow-delivery>{deliveryText(currentStageAlert(selected), deliveryUnavailable)}</p>}
+                </>
+              )}
 
               <p className="advisory-text">
                 {selected?.recommendation ||
                   "No diagnosis available."}
               </p>
 
-              {selected && adviceByAsset[selected.asset_id] && (
+              {selected && (profiled ? currentStageAlert(selected)?.advice : adviceByAsset[selected.asset_id]) && (
                 <p className="advisory-model">
                   <span className="advisory-model-tag">
                     Model note
                   </span>
-                  {adviceByAsset[selected.asset_id]}
+                  {profiled ? currentStageAlert(selected)?.advice : adviceByAsset[selected.asset_id]}
                 </p>
               )}
 
               <p className="card-note">
                 {`Status: ${label(selected?.status ?? "no data")}. ` +
                   `Source: ${selected?.source || "none"}. ` +
-                  `${pips} consecutive deficit samples.` +
+                  (profiled ? "Synthetic flow-demo-v1 profile." : selected?.source === "bench" ? "Bench rig reading. Advisory only, no alerts." : `${pips} consecutive deficit samples.`) +
                   (stale
                     ? " Reading is older than the freshness threshold."
                     : "")}
@@ -1747,6 +2124,47 @@ export default function Page() {
                 Advisory only. Physical intervention requires
                 engineer approval.
               </p>
+
+              {snapshot?.lead_time?.detect_lead_s != null && (
+                <p className="advisory-line">
+                  {snapshot.lead_time.profile === "flow-demo"
+                    ? "Stage timing"
+                    : "Detected"}{" "}
+                  {snapshot.lead_time.detect_lead_s}s before the{" "}
+                  {snapshot.lead_time.breach_pct}% breach (
+                  {snapshot.lead_time.samples_between} samples)
+                  {snapshot.lead_time.total_lead_s != null
+                    ? `; ${snapshot.lead_time.total_lead_s}s from onset.`
+                    : "."}
+                </p>
+              )}
+
+              {selected?.forecast && selected.forecast.eta_breach_min != null && (
+                <p className="advisory-line">
+                  Reaching {selected.forecast.target_pct}% in ~
+                  {selected.forecast.eta_breach_min} min (
+                  {selected.forecast.eta_breach_min_low}-
+                  {selected.forecast.eta_breach_min_high}), linear
+                  extrapolation over {selected.forecast.n} samples.
+                </p>
+              )}
+
+              {selected?.source === "bench" && (
+                <p className="advisory-line">
+                  Reading comes from the bench rig over live serial, not the
+                  simulator. Advisory only.
+                </p>
+              )}
+
+              {selected?.unusual?.flagged && (
+                <p className="advisory-line">
+                  Unusual operating pattern (
+                  {selected.unusual.drivers
+                    .map((driver) => driver.replace(/_/g, "-"))
+                    .join(", ")}
+                  ). Observation only.
+                </p>
+              )}
             </section>
             )}
 
@@ -1771,18 +2189,95 @@ export default function Page() {
                 </span>
               </div>
 
-              <p className="remote-text">
-                {snapshot?.network_verified
-                  ? "Connected — live inspection feed verified."
-                  : "Not connected — live video integration and network verification are pending."}
-              </p>
+              {snapshot?.link && snapshot.link.samples > 0 ? (
+                <dl className="remote-metrics">
+                  <div>
+                    <dt>Path</dt>
+                    <dd>{snapshot.link_label ?? "undeclared"}</dd>
+                  </div>
+                  <div>
+                    <dt>Latency p50 / p95</dt>
+                    <dd>
+                      {snapshot.link.p50_ms ?? "-"} /{" "}
+                      {snapshot.link.p95_ms ?? "-"} ms
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Jitter</dt>
+                    <dd>{snapshot.link.jitter_ms ?? "-"} ms</dd>
+                  </div>
+                  <div>
+                    <dt>Loss</dt>
+                    <dd>{snapshot.link.loss_pct ?? "-"} %</dd>
+                  </div>
+                  <div>
+                    <dt>Throughput</dt>
+                    <dd>{snapshot.link.kbps ?? "-"} kbit/s</dd>
+                  </div>
+                </dl>
+              ) : (
+                <p className="remote-text">
+                  No measured uplink yet. Numbers appear once the
+                  simulator or gateway reports an attempt.
+                </p>
+              )}
+
+              <img
+                className={
+                  cameraOk ? "remote-frame" : "remote-frame is-idle"
+                }
+                alt="Latest frame from the site camera"
+                src={`${API}/api/v1/camera/latest?asset_id=${asset}&t=${cameraTick}`}
+                onLoad={() => setCameraOk(true)}
+                onError={() => setCameraOk(false)}
+              />
+
+              {!cameraOk && (
+                <p className="remote-text">
+                  No camera attached. Open /camera on the phone and enter the
+                  camera key there.
+                </p>
+              )}
 
               <p className="card-note">
-                No real 5G link, video feed or measured network
-                performance is represented here.
+                Measured path only. The path name is declared by the
+                operator; no link technology is inferred from it.
               </p>
             </section>
             )}
+
+            <section
+              className="card c-flood"
+              style={{ "--i": 8 } as CSSProperties}
+              aria-labelledby="flood-title"
+            >
+              <div className="card-head">
+                <h2 id="flood-title">Rain and overflow</h2>
+                <span className="status-pill" data-tone="neutral">
+                  {flood?.balance?.band ?? "no forecast"}
+                </span>
+              </div>
+
+              {flood?.balance?.error ? (
+                <p className="remote-text">{flood.balance.error}</p>
+              ) : flood?.narrative ? (
+                <p className="remote-text">{flood.narrative}</p>
+              ) : (
+                <p className="remote-text">
+                  Forecast not loaded yet. Nothing is claimed until the
+                  provider answers.
+                </p>
+              )}
+
+              {flood?.rain?.source && (
+                <p className="card-note">
+                  Rain {flood.balance?.rain_mm_3h} mm in 3 h from{" "}
+                  {flood.rain.source}, fetched{" "}
+                  {flood.rain.fetched_at?.slice(11, 16)} UTC. Linear water
+                  balance over the declared catchment, not a hydrology model.
+                </p>
+              )}
+            </section>
 
             {show.assistant && (
               <section
@@ -1852,6 +2347,19 @@ export default function Page() {
                   >
                     Send
                   </button>
+                  {chatTurns.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setChatTurns([]);
+                        setChatError(null);
+                      }}
+                      disabled={chatBusy}
+                    >
+                      Clear
+                    </button>
+                  )}
                 </form>
 
                 <p className="card-note">

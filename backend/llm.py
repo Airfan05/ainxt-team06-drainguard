@@ -12,7 +12,11 @@ SYSTEM = (
     "You are a maintenance assistant for drainage pumps. "
     "Answer in at most two sentences. "
     "Name what the reading suggests, then one concrete inspection step. "
-    "Do not state a confirmed cause. Do not invent numbers."
+    "Do not state a confirmed cause. Do not invent numbers. "
+    "For flow-demo-v1 use the backend stage; current and energy intensity never determine severity. "
+    "Critical flow alerts require immediate repair and operator attention, not a 24-hour window. "
+    "Identify synthetic telemetry as simulation. Advisory only: never issue physical "
+    "commands or claim to have operated a pump or activated backup support."
 )
 
 
@@ -180,8 +184,11 @@ def prompt_for(alert):
             else "a software simulation."
         )
     )
+    if alert.get("kind") == "flow_critical":
+        lines.append("Immediate repair required. Recommend immediate operator attention.")
     lines.append(
-        "Write the operator note for this alert."
+        "Write an advisory operator note for this historical alert entry; "
+        "do not claim it is the current state or issue real control commands."
     )
 
     return "\n".join(lines)

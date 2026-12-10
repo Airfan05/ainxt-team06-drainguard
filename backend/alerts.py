@@ -5,6 +5,10 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from backend.store import Store
+from backend.flow_profile import FLOW_PROFILE, EXPECTED_ENERGY_WH_PER_L
+
+
+FLOW_KINDS = ("flow_minor", "flow_major", "flow_critical")
 
 
 KINDS = (
@@ -14,7 +18,7 @@ KINDS = (
     "sensor_fault",
     "telemetry_stale",
     "energy_anomaly"
-)
+) + FLOW_KINDS
 
 SEVERITY = {
     "equipment_degraded": "warning",
@@ -22,7 +26,10 @@ SEVERITY = {
     "equipment_stopped": "critical",
     "sensor_fault": "warning",
     "telemetry_stale": "warning",
-    "energy_anomaly": "warning"
+    "energy_anomaly": "warning",
+    "flow_minor": "minor",
+    "flow_major": "major",
+    "flow_critical": "critical",
 }
 
 
@@ -79,7 +86,6 @@ class Monitor:
         state["last_seen"] = now.isoformat()
         self.seen[asset] = now
 
-        signal = self.qualify(telemetry, result, state)
         alerts = []
 
         if (
@@ -89,9 +95,14 @@ class Monitor:
         ):
             advance(state, "telemetry_stale", "normal", now, 1, 1)
 
+        if telemetry.simulation_profile == FLOW_PROFILE:
+            return self._observe_flow(telemetry, result, state, now)
+
+        signal = self.qualify(telemetry, result, state)
+
         for kind in KINDS:
 
-            if kind == "telemetry_stale":
+            if kind == "telemetry_stale" or kind in FLOW_KINDS:
                 continue
 
             required = (
@@ -129,6 +140,34 @@ class Monitor:
 
         self.store.save_state(asset, state)
 
+        return alerts
+
+    def _observe_flow(self, telemetry, result, state, now):
+        previous_timestamp = state.get("flow_profile_timestamp")
+        if (
+            previous_timestamp
+            and telemetry.timestamp < datetime.fromisoformat(previous_timestamp)
+        ) or telemetry.message_id == state.get("flow_profile_message_id"):
+            return []
+
+        state["flow_profile_timestamp"] = telemetry.timestamp.isoformat()
+        state["flow_profile_message_id"] = telemetry.message_id
+        state["last_status"] = result["status"]
+        state["last_pump_status"] = telemetry.pump_status
+        state["ever_running"] = state.get("ever_running", False) or telemetry.pump_status == "running"
+        stage = result["status"]
+        alerts = []
+        fresh = (now - telemetry.timestamp).total_seconds() <= self.config.stale_s
+
+        if fresh and stage in ("healthy", "minor", "major", "critical"):
+            if stage != state.get("flow_profile_stage"):
+                state["flow_profile_stage"] = stage
+                if stage != "healthy":
+                    alerts.append(self._raise(
+                        telemetry.asset_id, telemetry, result, "flow_" + stage, now, None
+                    ))
+
+        self.store.save_state(telemetry.asset_id, state)
         return alerts
 
     def check_stale(self, now=None):
@@ -399,6 +438,24 @@ def message_for(asset, kind, result, gap=None):
     deficit = result.get("deficit_pct")
     actual = result.get("actual_flow_lpm")
     expected = result.get("expected_flow_lpm")
+
+    if kind in FLOW_KINDS:
+        intensity = result.get("energy_wh_per_l")
+        actual_intensity = "unavailable" if intensity is None else f"{intensity} Wh/L"
+        action = (
+            "Immediate repair required."
+            if kind == "flow_critical"
+            else "Prioritize inspection and repair."
+            if kind == "flow_major"
+            else "Inspect pump and discharge path."
+        )
+        return (
+            f"Synthetic {FLOW_PROFILE} demo: {asset} {SEVERITY[kind]} flow stage. "
+            f"Discharge {actual} L/min; fixed expected flow {expected} L/min. "
+            f"Expected intensity {EXPECTED_ENERGY_WH_PER_L} Wh/L; actual intensity {actual_intensity}. "
+            f"Severity is based only on discharge flow. {action} "
+            "Advisory simulation only; no real pump control."
+        )
 
     if kind == "equipment_degraded":
 

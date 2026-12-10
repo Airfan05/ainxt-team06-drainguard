@@ -40,7 +40,7 @@ earlier and provide actionable maintenance evidence.
 - Synthetic historical equipment replay
 - Authenticated telemetry ingestion
 - Stale-data detection
-- 5G remote inspection (planned)
+- Measured uplink with a camera still per alert
 
 ## System Architecture
 
@@ -315,17 +315,38 @@ Illustrative values, not a manufacturer datasheet:
 
 ## Prototype Limitations
 
-The initial ML model uses synthetic training data.
-The equipment model requires engineering validation.
+The ML model is trained on synthetic data and its equipment window still needs
+engineering validation.
 
-The initial backend uses in-memory storage.
+What is measured, not assumed:
 
-Live video streaming and verified 5G connectivity
-require additional implementation and testing.
+- Telemetry is persisted in SQLite and keyed by `message_id`, so a restart keeps
+  every sample and a replay is refused by the database. Retention defaults to
+  seven days (`DRAINGUARD_TELEMETRY_KEEP_DAYS`).
+- The uplink card reports p50/p95 latency, jitter, loss and throughput measured
+  from real attempts. The path name beside it is declared by the operator in
+  `DRAINGUARD_LINK_LABEL`; the dashboard never infers a technology from it.
+- `5g-gateway/durable.py` spools samples on disk and forwards them in order, so a
+  backend outage loses nothing. Its `/status` shows the queue depth.
+- Detection lead time is recomputed from stored rows against the run's own onset,
+  and the dashboard states it in seconds before the 40 % breach.
+- The forecast is a Theil-Sen extrapolation of the deficit series. It reports a
+  range and refuses when the series is flat, has a repair in it, or is too short.
+- Camera frames arrive from the `/camera` page on a phone. One frame per asset is
+  held in RAM and expires after 15 seconds, so silence shows "no camera" rather
+  than a frozen still. An alert keeps one still as evidence.
 
-DrainGuard provides advisory recommendations only.
-Existing pump control and protective systems remain
-independent.
+Still simulated or still open:
+
+- The pump fleet, its wear curve and the backup support remain synthetic. There
+  is no real pump, flow sensor or actuator in this repository.
+- "5G" is not proven by this build. Only the transport numbers are measured; the
+  path label is whatever the operator declares.
+- Recording, retention of video, and multi-camera support are not implemented.
+- The ML model is bypassed by the flow-demo profile, which uses fixed flow bands.
+
+DrainGuard provides advisory recommendations only. Existing pump control and
+protective systems remain independent: nothing here commands a pump.
 
 ## Competition
 

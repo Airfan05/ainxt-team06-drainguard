@@ -20,7 +20,10 @@ KIND_LABELS = {
     "equipment_stopped": "pump stopped",
     "sensor_fault": "sensor fault",
     "energy_anomaly": "energy anomaly",
-    "telemetry_stale": "telemetry stale"
+    "telemetry_stale": "telemetry stale",
+    "flow_minor": "minor flow reduction",
+    "flow_major": "major flow reduction",
+    "flow_critical": "critical flow reduction. Immediate repair required",
 }
 
 
@@ -326,7 +329,9 @@ class Mailer:
             except Exception:
 
                 # A database hiccup must not stop every later send.
-                continue
+                pass
+            finally:
+                self.queue.task_done()
 
 
 def email_subject(alert):
@@ -334,9 +339,10 @@ def email_subject(alert):
     label = KIND_LABELS.get(alert["kind"], alert["kind"])
     severity = alert["severity"].upper()
 
+    provenance = " [Synthetic flow-demo-v1]" if alert["kind"].startswith("flow_") else ""
     return (
         f"[DrainGuard {severity}] "
-        f"{alert['asset_id']} {label}"
+        f"{alert['asset_id']} {label}{provenance}"
     )
 
 
@@ -351,8 +357,9 @@ def email_body(alert):
     ]
 
     if alert.get("expected_flow_lpm") is not None:
+        label = "Fixed demo expected flow" if alert["kind"].startswith("flow_") else "Predicted healthy flow"
         lines.append(
-            f"Predicted healthy flow: {alert['expected_flow_lpm']} lpm"
+            f"{label}: {alert['expected_flow_lpm']} lpm"
         )
 
     if alert.get("actual_flow_lpm") is not None:
