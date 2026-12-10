@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { CSSProperties } from "react";
 import Mascot from "./mascot";
+import PumpInspection from "./PumpInspection";
 import Welcome from "./welcome";
 
 // Same-origin. next.config.ts proxies /api/v1 to the FastAPI service.
@@ -2233,10 +2234,14 @@ export default function Page() {
               />
 
               {!cameraOk && (
-                <p className="remote-text">
-                  No camera attached. Open /camera on the phone and enter the
-                  camera key there.
-                </p>
+                isFlowProfile(selected) ? (
+                  <PumpInspection asset={selected} />
+                ) : (
+                  <p className="remote-text">
+                    No camera attached. Open /camera on the phone and enter the
+                    camera key there.
+                  </p>
+                )
               )}
 
               <p className="card-note">

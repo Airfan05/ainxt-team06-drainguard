@@ -58,3 +58,7 @@ Thumbs.db
 
 # Extracted demo-video frames (regenerable intermediates)
 demo/frame-*.jpg
+demo2/card/
+demo2/check/
+demo2/seg/
+demo2/seg2/
